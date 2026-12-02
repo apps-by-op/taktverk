@@ -1,0 +1,55 @@
+{
+  "name": "waltz-no-duplicate",
+  "tempo": 96,
+  "signature": [
+    3,
+    4
+  ],
+  "disabledCapabilities": [
+    "duplicate_clip"
+  ],
+  "scenes": [
+    {
+      "id": "scene1",
+      "name": "1"
+    },
+    {
+      "id": "scene2",
+      "name": "2"
+    }
+  ],
+  "tracks": [
+    {
+      "id": "track1",
+      "name": "Keys",
+      "kind": "midi",
+      "devices": [],
+      "slots": [
+        {
+          "id": "clipWaltz",
+          "name": "Waltz",
+          "length": 12,
+          "signature": [
+            3,
+            4
+          ],
+          "notes": [
+            { "pitch": 60, "start": 0.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 1.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 2.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 3.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 4.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 5.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 6.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 7.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 8.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 9.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 10.0, "duration": 0.5, "velocity": 85 },
+            { "pitch": 60, "start": 11.0, "duration": 0.5, "velocity": 85 }
+          ]
+        },
+        null
+      ]
+    }
+  ]
+}

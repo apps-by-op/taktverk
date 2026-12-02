@@ -1,0 +1,14 @@
+{
+  "_comment": "Synthetic example. An artist profile is optional local input for later Taktverk versions; v0.1 does not read it. Keep your own profile out of Git.",
+  "name": "Example Artist",
+  "defaults": {
+    "tempo": 124,
+    "genreHints": ["deep house"],
+    "lowEnd": "mono below 120 Hz"
+  },
+  "preferences": [
+    "Ghost notes no louder than velocity 60",
+    "Keep percussion variations within the last bar of a phrase"
+  ],
+  "precedence": "The open set's tempo and any explicit request always win over these defaults."
+}

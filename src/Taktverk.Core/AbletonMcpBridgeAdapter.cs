@@ -1,0 +1,320 @@
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Taktverk.Core;
+
+public sealed record BridgeOptions(string? SessionFile = null, string Host = "127.0.0.1", TimeSpan? Timeout = null);
+
+/// <summary>Talks to a separately installed AbletonMCP remote script (github.com/wstierhout/ableton-live-mcp)
+/// over its local TCP protocol: newline-terminated JSON with a per-launch session token.
+/// The script accepts several clients, so this runs beside the bridge's own MCP server.
+/// Nothing of the bridge is redistributed; all of its command names stay inside this class.</summary>
+public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILiveAdapter, IDisposable
+{
+    public const string TestedScriptVersion = "2.1.0";
+
+    private readonly BridgeOptions _options = options ?? new BridgeOptions();
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private TcpClient? _client;
+    private StreamReader? _reader;
+    private Stream? _stream;
+    private string _launchId = "";
+    private JsonObject? _scriptInfo;
+    private int _nextId;
+    private int _useStamp;
+    private static readonly TimeSpan IdleClose = TimeSpan.FromSeconds(2);
+
+    private string SessionFile => _options.SessionFile
+        ?? Environment.GetEnvironmentVariable("ABLETON_MCP_SESSION_FILE")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ableton-mcp", "live-session.json");
+
+    // ── ILiveAdapter ─────────────────────────────────────────────────────────
+
+    public async Task<AdapterInfo> DescribeAsync(CancellationToken ct = default)
+    {
+        var versions = new Dictionary<string, string> { ["testedRemoteScript"] = TestedScriptVersion };
+        var limitations = new List<string>
+        {
+            "Session View clips only. Notes that start before the clip start are not read.",
+            "Tracks and slots are addressed by position at write time; the engine re-reads the set immediately before each apply.",
+            "Each write is its own Undo step in Live; use restore_operation rather than Undo.",
+            "The remote script accepts at most 8 clients; Taktverk releases its connection after two idle seconds.",
+        };
+        try
+        {
+            var live = await BatchAsync(false, ct,
+                Call(["live_app"], "get_major_version"), Call(["live_app"], "get_minor_version"), Call(["live_app"], "get_bugfix_version"));
+            versions["remoteScript"] = _scriptInfo?["script_version"]?.ToString() ?? "unknown";
+            versions["bridgeProtocol"] = _scriptInfo?["protocol_version"]?.ToString() ?? "unknown";
+            versions["live"] = string.Join(".", live.Select(r => r?["result"]?["result"]?.ToString() ?? "?"));
+            if (versions["remoteScript"] != TestedScriptVersion)
+                limitations.Insert(0, $"The installed remote script is {versions["remoteScript"]}; this adapter was written against {TestedScriptVersion}.");
+        }
+        catch (Exception ex) when (ex is TaktverkException or IOException or SocketException or InvalidOperationException)
+        {
+            limitations.Insert(0, $"Not connected to Live right now: {ex.Message}");
+        }
+        return new AdapterInfo("ableton-mcp-bridge", "live", versions, Capability.All, limitations,
+            "Basic read, apply and restore verified against Live 12.4.16 with remote script 2.1.0; conflict and fault cases on the fixture only. See the README.");
+    }
+
+    public async Task<SetState> ReadSetAsync(CancellationToken ct = default)
+    {
+        var head = await BatchAsync(true, ct,
+            Get(["live_set"], ["tempo", "signature_numerator", "signature_denominator", "name", "file_path"]),
+            Get(["live_set", "scenes"], ["name"]),
+            Get(["live_set", "tracks"], ["name", "has_midi_input", "is_foldable"]));
+        var song = Result(head[0]);
+        var scenes = Items(head[1]);
+        var tracks = Items(head[2]);
+
+        var detailCommands = new List<JsonObject>();
+        for (var t = 0; t < tracks.Count; t++)
+        {
+            detailCommands.Add(Get(["live_set", "tracks", t, "clip_slots"], ["has_clip"], ids: false));
+            detailCommands.Add(Get(["live_set", "tracks", t, "devices"], ["name"], ids: false));
+        }
+        var details = detailCommands.Count == 0 ? [] : await BatchAsync(true, ct, [.. detailCommands]);
+
+        var clipCommands = new List<JsonObject>();
+        var clipAt = new List<(int Track, int Slot)>();
+        var hasClip = new List<List<bool>>();
+        for (var t = 0; t < tracks.Count; t++)
+        {
+            var slots = Items(details[t * 2]).Select(s => s?["has_clip"]?.GetValueKind() == JsonValueKind.True).ToList();
+            hasClip.Add(slots);
+            for (var s = 0; s < slots.Count; s++)
+            {
+                if (!slots[s]) continue;
+                clipCommands.Add(Get(["live_set", "tracks", t, "clip_slots", s, "clip"], ["name", "length", "is_midi_clip"]));
+                clipAt.Add((t, s));
+            }
+        }
+        var clips = clipCommands.Count == 0 ? [] : await BatchAsync(true, ct, [.. clipCommands]);
+        var clipByPosition = clipAt.Select((at, i) => (at, Clip: Result(clips[i]))).ToDictionary(x => x.at, x => x.Clip);
+
+        var trackStates = new List<TrackState>();
+        for (var t = 0; t < tracks.Count; t++)
+        {
+            var track = tracks[t]!;
+            var kind = IsTrue(track["is_foldable"]) ? "group" : IsTrue(track["has_midi_input"]) ? "midi" : "audio";
+            var slotStates = hasClip[t].Select((present, s) => new SlotState(!present ? null : new ClipSummary(
+                Id(clipByPosition[(t, s)]), Text(clipByPosition[(t, s)]["name"]), IsTrue(clipByPosition[(t, s)]["is_midi_clip"]),
+                Number(clipByPosition[(t, s)]["length"])))).ToList();
+            // Session slots always line up with scenes; trim defensively if the bridge truncated a long list.
+            trackStates.Add(new TrackState(Id(track), Text(track["name"]), kind,
+                [.. Items(details[t * 2 + 1]).Select(d => Text(d?["name"]))], [.. slotStates.Take(scenes.Count)]));
+        }
+
+        var name = Text(song["name"]);
+        // The file path is deliberately not part of the identity: saving a set must not invalidate references.
+        return new SetState($"{_launchId}|{Id(song)}", name.Length > 0 ? name : "(unsaved set)", Number(song["tempo"]),
+            new TimeSignature((int)Number(song["signature_numerator"]), (int)Number(song["signature_denominator"])),
+            [.. scenes.Select(s => new SceneState(Id(s!), Text(s!["name"])))], trackStates);
+    }
+
+    public async Task<ClipState?> ReadClipAsync(int trackIndex, int slotIndex, CancellationToken ct = default)
+    {
+        JsonArray slotPath = ["live_set", "tracks", trackIndex, "clip_slots", slotIndex];
+        var slot = await BatchAsync(true, ct, Get(slotPath, ["has_clip"], ids: false));
+        if (!IsTrue(Result(slot[0])["has_clip"])) return null;
+
+        JsonArray clipPath = ["live_set", "tracks", trackIndex, "clip_slots", slotIndex, "clip"];
+        var read = await BatchAsync(false, ct,
+            Get(clipPath, ["name", "length", "loop_start", "loop_end", "start_marker", "end_marker", "looping",
+                "signature_numerator", "signature_denominator", "is_midi_clip"]),
+            Command("clip_get_notes", new JsonObject { ["track_index"] = trackIndex, ["clip_index"] = slotIndex }));
+        var clip = Result(read[0]);
+        var isMidi = IsTrue(clip["is_midi_clip"]);
+        var notes = new List<Note>();
+        if (isMidi)
+        {
+            foreach (var n in Result(read[1])["notes"]!.AsArray())
+                notes.Add(new Note((int)Number(n!["pitch"]), Number(n["start_time"]), Number(n["duration"]), Number(n["velocity"]),
+                    IsTrue(n["mute"]), Optional(n["probability"]), Optional(n["velocity_deviation"]), Optional(n["release_velocity"])));
+        }
+        return new ClipState(Id(clip), Text(clip["name"]), isMidi, Number(clip["length"]), Number(clip["loop_start"]), Number(clip["loop_end"]),
+            Number(clip["start_marker"]), Number(clip["end_marker"]), IsTrue(clip["looping"]),
+            new TimeSignature((int)Number(clip["signature_numerator"]), (int)Number(clip["signature_denominator"])), notes);
+    }
+
+    public Task DuplicateClipAsync(int trackIndex, int fromSlot, int toSlot, CancellationToken ct = default) =>
+        SendAsync(Call(["live_set", "tracks", trackIndex, "clip_slots", fromSlot], "duplicate_clip_to",
+            new JsonObject { ["$ref"] = new JsonArray("live_set", "tracks", trackIndex, "clip_slots", toSlot) }), ct);
+
+    public Task AddNotesAsync(int trackIndex, int slotIndex, IReadOnlyList<Note> notes, CancellationToken ct = default) =>
+        SendAsync(Command("clip_write_notes", new JsonObject
+        {
+            ["track_index"] = trackIndex,
+            ["clip_index"] = slotIndex,
+            ["mode"] = "add",
+            ["notes"] = new JsonArray([.. notes.Select(n => (JsonNode)new JsonObject
+            {
+                ["pitch"] = n.Pitch, ["start_time"] = n.Start, ["duration"] = n.Duration, ["velocity"] = n.Velocity, ["mute"] = n.Mute,
+            })]),
+        }), ct);
+
+    public Task DeleteClipAsync(int trackIndex, int slotIndex, CancellationToken ct = default) =>
+        SendAsync(Call(["live_set", "tracks", trackIndex, "clip_slots", slotIndex], "delete_clip"), ct);
+
+    // ── Command builders ─────────────────────────────────────────────────────
+
+    private static JsonObject Command(string type, JsonObject parameters) => new() { ["type"] = type, ["params"] = parameters };
+
+    private static JsonObject Get(JsonArray path, string[] properties, bool ids = true)
+    {
+        var parameters = new JsonObject { ["path"] = path, ["properties"] = new JsonArray([.. properties.Select(p => (JsonNode)p)]) };
+        if (!ids) parameters["ids"] = false;
+        return Command("lom_get", parameters);
+    }
+
+    private static JsonObject Call(JsonArray path, string method, params JsonNode[] args) =>
+        Command("lom_call", new JsonObject { ["path"] = path, ["method"] = method, ["args"] = new JsonArray(args) });
+
+    // ── Result readers ───────────────────────────────────────────────────────
+
+    private static JsonObject Result(JsonNode? step) => step?["result"]?.AsObject()
+        ?? throw new IOException("The bridge returned a step without a result.");
+
+    private static JsonArray Items(JsonNode? step) => Result(step)["items"]?.AsArray()
+        ?? throw new IOException("The bridge returned a list without items.");
+
+    private static string Id(JsonNode node) => node["$id"]?.ToJsonString()
+        ?? throw new IOException("The bridge did not return an object id.");
+
+    private static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+    private static bool IsTrue(JsonNode? node) => node?.GetValueKind() == JsonValueKind.True;
+    private static double Number(JsonNode? node) => node is JsonValue value && value.TryGetValue<double>(out var number)
+        ? number : throw new IOException($"The bridge returned '{node?.ToJsonString() ?? "null"}' where a number was expected.");
+    private static double? Optional(JsonNode? node) => node is JsonValue value && value.TryGetValue<double>(out var number) ? number : null;
+
+    // ── Transport ────────────────────────────────────────────────────────────
+
+    /// <summary>Runs commands inside one main-thread callback in Live. With stopOnError, any failed step throws.</summary>
+    private async Task<JsonArray> BatchAsync(bool stopOnError, CancellationToken ct, params JsonObject[] commands)
+    {
+        var reply = await SendAsync(Command("batch", new JsonObject
+        {
+            ["commands"] = new JsonArray([.. commands.Select(c => (JsonNode)c)]),
+            ["stop_on_error"] = stopOnError,
+        }), ct);
+        var results = reply["results"]?.AsArray() ?? throw new IOException("The bridge returned a batch without results.");
+        if (stopOnError && (results.Count != commands.Length || results.Any(r => r?["status"]?.ToString() != "success")))
+        {
+            var failed = results.FirstOrDefault(r => r?["status"]?.ToString() != "success");
+            throw new IOException($"Bridge read failed: {failed?["message"]?.ToString() ?? "incomplete batch"}");
+        }
+        return results;
+    }
+
+    private async Task<JsonObject> SendAsync(JsonObject command, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(_options.Timeout ?? TimeSpan.FromSeconds(10));
+            try
+            {
+                if (_client is null) await ConnectAsync(timeout.Token);
+                return await ExchangeAsync(command, timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Either way a reply may still be in flight, so this connection cannot be reused.
+                Disconnect();
+                if (ct.IsCancellationRequested) throw;
+                throw new IOException("Timed out waiting for the Ableton bridge. A write may or may not have been applied.");
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or JsonException)
+            {
+                Disconnect();
+                throw;
+            }
+        }
+        finally
+        {
+            var stamp = ++_useStamp;
+            _gate.Release();
+            _ = CloseWhenIdleAsync(stamp);
+        }
+    }
+
+    /// <summary>The remote script has few client slots, so the connection is not held while idle.</summary>
+    private async Task CloseWhenIdleAsync(int stamp)
+    {
+        await Task.Delay(IdleClose);
+        await _gate.WaitAsync();
+        try { if (stamp == _useStamp) Disconnect(); }
+        finally { _gate.Release(); }
+    }
+
+    private async Task ConnectAsync(CancellationToken ct)
+    {
+        JsonNode session;
+        try { session = JsonNode.Parse(await File.ReadAllTextAsync(SessionFile, ct))!; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            throw new TaktverkException(ErrorCodes.AdapterUnavailable,
+                $"Cannot read the AbletonMCP session file '{SessionFile}'. Start Ableton Live with the AbletonMCP control surface enabled.");
+        }
+        var token = session["token"]?.ToString() ?? "";
+        var port = (int)(session["port"]?.GetValue<double>() ?? 9877);
+        var client = new TcpClient { NoDelay = true };
+        try { await client.ConnectAsync(_options.Host, port, ct); }
+        catch (OperationCanceledException)
+        {
+            client.Dispose();
+            throw;
+        }
+        catch (SocketException ex)
+        {
+            client.Dispose();
+            throw new TaktverkException(ErrorCodes.AdapterUnavailable,
+                $"Ableton Live is not answering on {_options.Host}:{port} ({ex.SocketErrorCode}). Start Live with the AbletonMCP control surface enabled.");
+        }
+        _client = client;
+        _stream = client.GetStream();
+        _reader = new StreamReader(_stream, new UTF8Encoding(false));
+        // The token is new at every launch of the script, so its hash separates one opening of a set from the next.
+        _launchId = Fingerprint.Hash(token, 16);
+        try { _scriptInfo = await ExchangeAsync(Command("hello", new JsonObject { ["token"] = token }), ct); }
+        catch (InvalidOperationException ex)
+        {
+            Disconnect();
+            throw new TaktverkException(ErrorCodes.AdapterUnavailable, $"The AbletonMCP remote script refused the connection: {ex.Message}");
+        }
+        catch (IOException)
+        {
+            Disconnect();
+            throw new TaktverkException(ErrorCodes.AdapterUnavailable,
+                "The AbletonMCP remote script closed the connection during the handshake. It accepts at most 8 clients at a time: "
+                + "close other sessions or stale mcp-server-ableton-live processes (or restart Live), then try again.");
+        }
+    }
+
+    private async Task<JsonObject> ExchangeAsync(JsonObject command, CancellationToken ct)
+    {
+        var id = ++_nextId;
+        command["id"] = id;
+        await _stream!.WriteAsync(Encoding.UTF8.GetBytes(command.ToJsonString() + "\n"), ct);
+        while (true)
+        {
+            var line = await _reader!.ReadLineAsync(ct) ?? throw new IOException("The Ableton bridge closed the connection.");
+            if (JsonNode.Parse(line) is not JsonObject reply || reply["id"]?.GetValue<int>() != id) continue;
+            if (reply["status"]?.ToString() != "success")
+                throw new InvalidOperationException($"Ableton bridge error: {reply["message"]?.ToString() ?? "unknown error"}");
+            return reply["result"]?.AsObject() ?? [];
+        }
+    }
+
+    private void Disconnect()
+    {
+        _client?.Dispose();
+        (_client, _stream, _reader) = (null, null, null);
+    }
+
+    public void Dispose() => Disconnect();
+}

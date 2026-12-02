@@ -1,0 +1,10 @@
+{
+  "name": "",
+  "defaults": {
+    "tempo": null,
+    "genreHints": [],
+    "lowEnd": ""
+  },
+  "preferences": [],
+  "precedence": "The open set's tempo and any explicit request always win over these defaults."
+}

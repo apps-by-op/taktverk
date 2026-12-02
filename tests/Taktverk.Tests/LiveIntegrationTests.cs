@@ -1,0 +1,111 @@
+using System.Diagnostics;
+using Taktverk.Core;
+using Xunit.Abstractions;
+
+namespace Taktverk.Tests;
+
+/// <summary>Runs only when TAKTVERK_LIVE=1: needs Ableton Live running with the AbletonMCP control surface.</summary>
+public sealed class LiveFactAttribute : FactAttribute
+{
+    public LiveFactAttribute(bool writes = false)
+    {
+        if (Environment.GetEnvironmentVariable("TAKTVERK_LIVE") != "1")
+            Skip = "Needs a running Ableton Live. Set TAKTVERK_LIVE=1 to run.";
+        else if (writes && Environment.GetEnvironmentVariable("TAKTVERK_LIVE_WRITE") != "1")
+            Skip = "Writes to the open set. Open the acceptance test set (never a music project) and set TAKTVERK_LIVE_WRITE=1.";
+    }
+}
+
+/// <summary>Integration tests against a real Live. Excluded from CI by the "Category=Live" trait and skipped
+/// unless the environment opts in. The write test refuses to run on anything but the acceptance test set
+/// described in docs/live-test-set.md.</summary>
+[Trait("Category", "Live")]
+public sealed class LiveIntegrationTests(ITestOutputHelper output)
+{
+    [LiveFact]
+    public async Task Live_read_only_inventory()
+    {
+        using var adapter = new AbletonMcpBridgeAdapter();
+        using var journal = new Journal(":memory:");
+        var engine = new TaktverkEngine(adapter, journal);
+        var clock = Stopwatch.StartNew();
+
+        var capabilities = await engine.GetCapabilitiesAsync();
+        output.WriteLine("Versions: " + string.Join(", ", capabilities.Adapter.Versions.Select(v => $"{v.Key}={v.Value}")));
+        Assert.DoesNotContain(capabilities.Adapter.Limitations, l => l.StartsWith("Not connected"));
+
+        var set = await engine.InspectSetAsync();
+        output.WriteLine($"Set '{set.Name}': {set.Tempo} BPM, {set.TimeSignature}, {set.TrackCount} tracks, {set.SceneCount} scenes");
+        foreach (var t in set.Tracks!)
+            output.WriteLine($"  Track {t.Position} '{t.Name}' ({t.Kind}): " + (t.Clips.Count == 0 ? "no clips"
+                : string.Join("; ", t.Clips.Select(c => $"scene {c.Scene} '{c.Name}' {c.LengthBeats} beats"))));
+        var clip = set.Tracks!.SelectMany(t => t.Clips).FirstOrDefault(c => c.IsMidi);
+        if (clip is not null)
+        {
+            var first = await engine.InspectClipAsync(set.SetRef, clip.ClipRef);
+            var again = await engine.InspectClipAsync(set.SetRef, clip.ClipRef);
+            output.WriteLine($"Clip '{first.Name}' on '{first.TrackName}': {first.NoteCount} notes, {first.LengthBeats} beats, fingerprint {first.Fingerprint}");
+            Assert.Equal(first.Fingerprint, again.Fingerprint);
+        }
+        // Ids must be stable between reads, or references would go stale immediately.
+        var second = await engine.InspectSetAsync();
+        Assert.Equal(set.SetRef, second.SetRef);
+        Assert.Equal(set.Tracks!.Select(t => t.TrackRef), second.Tracks!.Select(t => t.TrackRef));
+        Assert.Equal(set.Tracks!.SelectMany(t => t.Clips).Select(c => c.ClipRef), second.Tracks!.SelectMany(t => t.Clips).Select(c => c.ClipRef));
+        output.WriteLine($"Elapsed for 4–6 engine calls: {clock.ElapsedMilliseconds} ms");
+    }
+
+    [LiveFact(writes: true)]
+    public async Task Live_acceptance_A_B_C_F_on_the_test_set()
+    {
+        using var adapter = new AbletonMcpBridgeAdapter();
+        using var journal = new Journal(":memory:");
+        var engine = new TaktverkEngine(adapter, journal);
+
+        var set = await engine.InspectSetAsync();
+        var percTracks = set.Tracks!.Where(t => t.Clips.Any(c => c.Name == "Perc" && c.Scene == 1)).ToList();
+        Assert.True(set.Tempo == 145 && set.TimeSignature == "4/4" && set.TrackCount <= 4 && percTracks.Count == 2,
+            "This does not look like the acceptance test set (145 BPM, 4/4, two tracks with a clip named 'Perc' in scene 1). Refusing to write.");
+        var track = percTracks[0];
+        var source = track.Clips.Single(c => c.Scene == 1);
+        var target = (await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.Scene == 2);
+        Assert.True(target.Clip is null, "Scene 2 on the first track must be empty before the test.");
+        var before = await engine.InspectClipAsync(set.SetRef, source.ClipRef);
+        Assert.Equal(16, before.NoteCount);
+        var otherBefore = await engine.InspectClipAsync(set.SetRef, percTracks[1].Clips.Single(c => c.Scene == 1).ClipRef);
+
+        // A
+        var recipe = new RecipeRequest(GhostNotesRecipe.Name, Placements: [new Placement(4, 3.5, 45), new Placement(4, 4.5, 55)]);
+        var plan = await engine.PreviewVariationAsync(set.SetRef, source.ClipRef, target.SlotRef, recipe);
+        var planAgain = await engine.PreviewVariationAsync(set.SetRef, source.ClipRef, target.SlotRef, recipe);
+        Assert.Equal(plan.PlanId, planAgain.PlanId);
+        Assert.Null((await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.Scene == 2).Clip);
+
+        // B
+        var requestId = "live-" + Guid.NewGuid().ToString("N");
+        var clock = Stopwatch.StartNew();
+        var applied = await engine.ApplyPlanAsync(plan.PlanId, requestId);
+        output.WriteLine($"apply_plan: {applied.Status} in {clock.ElapsedMilliseconds} ms — {applied.Message}");
+        Assert.Equal(OperationStatus.Applied, applied.Status);
+        var copy = await engine.InspectClipAsync(set.SetRef, applied.CreatedClipRef!);
+        Assert.Equal(18, copy.NoteCount);
+        Assert.Equal([(14.5, 45.0), (15.5, 55.0)], copy.Notes!.Where(n => n.Start is 14.5 or 15.5).Select(n => (n.Start, n.Velocity)));
+        Assert.Equal(before.Fingerprint, (await engine.InspectClipAsync(set.SetRef, source.ClipRef)).Fingerprint);
+        Assert.Equal(otherBefore.Fingerprint, (await engine.InspectClipAsync(set.SetRef, otherBefore.ClipRef)).Fingerprint);
+
+        // C
+        var repeated = await engine.ApplyPlanAsync(plan.PlanId, requestId);
+        Assert.True(repeated.Replayed);
+        Assert.Equal(18, (await engine.InspectClipAsync(set.SetRef, applied.CreatedClipRef!)).NoteCount);
+
+        // F (restore half; the listening half is manual). Set TAKTVERK_LIVE_KEEP=1 to leave the variation for listening.
+        if (Environment.GetEnvironmentVariable("TAKTVERK_LIVE_KEEP") == "1")
+        {
+            output.WriteLine("Variation left in scene 2 for listening. Delete it by hand afterwards.");
+            return;
+        }
+        var restored = await engine.RestoreOperationAsync(requestId);
+        Assert.Equal(OperationStatus.Restored, restored.Status);
+        Assert.Null((await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.Scene == 2).Clip);
+    }
+}

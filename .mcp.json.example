@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "taktverk": {
+      "command": "dotnet",
+      "args": ["<ABSOLUTE_PATH_TO>/dist/taktverk/Taktverk.Server.dll"]
+    },
+    "taktverk-fixture": {
+      "command": "dotnet",
+      "args": [
+        "<ABSOLUTE_PATH_TO>/dist/taktverk/Taktverk.Server.dll",
+        "--adapter", "fixture",
+        "--fixture", "<ABSOLUTE_PATH_TO>/fixtures/acceptance-perc.json",
+        "--fixture-state", "<ABSOLUTE_PATH_TO>/.taktverk/fixture-state.json",
+        "--journal", "<ABSOLUTE_PATH_TO>/.taktverk/fixture-journal.db"
+      ]
+    }
+  }
+}

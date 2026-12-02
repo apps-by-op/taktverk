@@ -1,0 +1,84 @@
+{
+  "name": "acceptance-perc",
+  "tempo": 145,
+  "signature": [
+    4,
+    4
+  ],
+  "scenes": [
+    {
+      "id": "scene1",
+      "name": "1"
+    },
+    {
+      "id": "scene2",
+      "name": "2"
+    }
+  ],
+  "tracks": [
+    {
+      "id": "track1",
+      "name": "Drums A",
+      "kind": "midi",
+      "devices": [
+        "Drum Rack"
+      ],
+      "slots": [
+        {
+          "id": "clipA",
+          "name": "Perc",
+          "length": 16,
+          "notes": [
+            { "pitch": 42, "start": 0.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 1.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 2.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 3.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 4.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 5.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 6.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 7.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 8.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 9.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 10.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 11.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 12.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 13.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 14.0, "duration": 0.25, "velocity": 90 },
+            { "pitch": 42, "start": 15.0, "duration": 0.25, "velocity": 90 }
+          ]
+        },
+        null
+      ]
+    },
+    {
+      "id": "track2",
+      "name": "Drums B",
+      "kind": "midi",
+      "devices": [
+        "Drum Rack"
+      ],
+      "slots": [
+        {
+          "id": "clipB",
+          "name": "Perc",
+          "length": 16,
+          "notes": [
+            { "pitch": 39, "start": 1.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 39, "start": 3.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 39, "start": 5.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 39, "start": 7.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 39, "start": 9.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 39, "start": 11.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 39, "start": 13.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 39, "start": 15.0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 37, "start": 0.75, "duration": 0.25, "velocity": 70 },
+            { "pitch": 37, "start": 4.75, "duration": 0.25, "velocity": 70 },
+            { "pitch": 37, "start": 8.75, "duration": 0.25, "velocity": 70 },
+            { "pitch": 37, "start": 12.75, "duration": 0.25, "velocity": 70 }
+          ]
+        },
+        null
+      ]
+    }
+  ]
+}

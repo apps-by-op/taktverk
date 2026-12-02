@@ -1,0 +1,55 @@
+{
+  "name": "piano-verse",
+  "tempo": 82,
+  "signature": [
+    4,
+    4
+  ],
+  "scenes": [
+    {
+      "id": "scene1",
+      "name": "Verse"
+    },
+    {
+      "id": "scene2",
+      "name": ""
+    }
+  ],
+  "tracks": [
+    {
+      "id": "track1",
+      "name": "Piano",
+      "kind": "midi",
+      "devices": [
+        "Grand Piano"
+      ],
+      "slots": [
+        {
+          "id": "clipVerse",
+          "name": "Verse",
+          "length": 16,
+          "notes": [
+            { "pitch": 60, "start": 0.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 64, "start": 0.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 67, "start": 0.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 72, "start": 2.0, "duration": 1.0, "velocity": 70 },
+            { "pitch": 57, "start": 4.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 60, "start": 4.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 64, "start": 4.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 69, "start": 6.0, "duration": 1.0, "velocity": 70 },
+            { "pitch": 53, "start": 8.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 57, "start": 8.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 60, "start": 8.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 65, "start": 10.0, "duration": 1.0, "velocity": 70 },
+            { "pitch": 55, "start": 12.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 59, "start": 12.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 62, "start": 12.0, "duration": 2.0, "velocity": 80 },
+            { "pitch": 67, "start": 14.0, "duration": 1.0, "velocity": 70 },
+            { "pitch": 60, "start": 12.0, "duration": 0.5, "velocity": 76 }
+          ]
+        },
+        null
+      ]
+    }
+  ]
+}

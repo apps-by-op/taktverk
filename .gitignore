@@ -424,3 +424,23 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Taktverk: local build output, journals, fixture state and private material
+dist/
+.taktverk/
+*.db
+*.db-shm
+*.db-wal
+.superpowers/
+Taktverk_Open_Source_Plan.zip
+artist-profile.json
+*.als
+
+# Local MCP registration (copy .mcp.json.example)
+.mcp.json
+
+.DS_Store
+
+# Private planning material and work log
+taktverk-plan/
+STATUS.md
