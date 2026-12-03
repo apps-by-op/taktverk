@@ -130,4 +130,4 @@ Artist profiles, journals, studio logs, local paths and real music projects stay
 | [Microsoft.Extensions.Hosting](https://github.com/dotnet/runtime) 11.0.0 | host | MIT |
 | [AbletonMCP remote script](https://github.com/wstierhout/ableton-live-mcp) | called over its local protocol; installed separately, **not distributed here** | MIT |
 
-Check each package's licence at the version you build with before redistributing binaries. The licence for Taktverk's own code has not been chosen yet; the repository owner decides before publication.
+Check each package's licence at the version you build with before redistributing binaries. Taktverk's own code is released under the [MIT licence](LICENSE).
