@@ -432,8 +432,12 @@ dist/
 *.db-shm
 *.db-wal
 .superpowers/
+.cc-writes/
+.claude/settings.local.json
 Taktverk_Open_Source_Plan.zip
 artist-profile.json
+project-notes.json
+library-index.json
 *.als
 
 # Local MCP registration (copy .mcp.json.example)

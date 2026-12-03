@@ -8,7 +8,8 @@ public sealed record AudioFileInfo(
     string File, int SampleRate, int Channels, int BitDepth, string Encoding,
     double FileSeconds, double StartSeconds, double DurationSeconds);
 
-public sealed record BandLevel(string Band, double RmsDbfs);
+/// <summary>Correlation is that band's own left/right correlation; null for mono files and near-silent bands.</summary>
+public sealed record BandLevel(string Band, double RmsDbfs, double? Correlation = null);
 
 public sealed record AudioOverall(
     double SamplePeakDbfs, double TruePeakDbtp, double RmsDbfs, double? IntegratedLufs, double? Correlation,

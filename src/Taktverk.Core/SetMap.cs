@@ -40,6 +40,30 @@ public interface ISetMapAdapter
     Task<IReadOnlyList<ParameterState>> ReadParametersAsync(DeviceLocation device, CancellationToken ct = default);
 }
 
+/// <summary>One Arrangement MIDI clip in full. Start and End are timeline beats; markers, loop and
+/// note positions are in the clip's own time.</summary>
+public sealed record ArrangementClipDetail(
+    string Id, string Name, double Start, double End, double StartMarker, double LoopStart, double LoopEnd, bool Looping,
+    TimeSignature Signature, IReadOnlyList<Note> Notes);
+
+/// <summary>Implemented by adapters that can read Arrangement notes and create an empty Session clip.</summary>
+public interface IArrangementAdapter
+{
+    /// <summary>trackIndex is the position in the map's track list.</summary>
+    Task<ArrangementClipDetail> ReadArrangementClipAsync(int trackIndex, string clipId, CancellationToken ct = default);
+
+    /// <summary>Creates an empty MIDI clip; the slot must be empty.</summary>
+    Task CreateClipAsync(int trackIndex, int slotIndex, double lengthBeats, string name, CancellationToken ct = default);
+}
+
+/// <summary>Implemented by adapters that can change a device parameter.</summary>
+public interface IParameterAdapter
+{
+    /// <summary>The text the device would show for a value, without changing anything. Null when it cannot be asked.</summary>
+    Task<string?> DisplayForValueAsync(DeviceLocation device, string parameterId, double value, CancellationToken ct = default);
+    Task SetParameterAsync(DeviceLocation device, string parameterId, double value, CancellationToken ct = default);
+}
+
 // ── Response shapes ──────────────────────────────────────────────────────────
 
 /// <summary>Positions on the Arrangement timeline: beats from the start, 1-based bar and beat, seconds.</summary>

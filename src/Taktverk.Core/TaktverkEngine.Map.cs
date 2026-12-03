@@ -62,27 +62,8 @@ public sealed partial class TaktverkEngine
             throw new TaktverkException(ErrorCodes.InvalidArgument, "cursor must be the nextCursor value from a previous inspect_device call.");
         var take = Math.Clamp(limit ?? 32, 1, 128);
 
-        var id = Refs.DeviceId(deviceRef);
-        var hits = new List<(int Track, List<int> Steps, List<string> Path, DeviceState Device)>();
-        for (var t = 0; t < map.Tracks.Count; t++)
-            Find(map.Tracks[t].Devices, [], [map.Tracks[t].Name], t);
-        void Find(IReadOnlyList<DeviceState> devices, List<int> steps, List<string> path, int track)
-        {
-            for (var d = 0; d < devices.Count; d++)
-            {
-                List<int> here = [.. steps, d];
-                List<string> named = [.. path, devices[d].Name];
-                if (devices[d].Id == id) hits.Add((track, here, named, devices[d]));
-                for (var c = 0; c < devices[d].Chains.Count; c++)
-                    Find(devices[d].Chains[c].Devices, [.. here, c], [.. named, devices[d].Chains[c].Name], track);
-            }
-        }
-        if (hits.Count == 0)
-            throw new TaktverkException(ErrorCodes.StaleReference, $"No device matches {deviceRef}. It may have been removed. Call map_set again.");
-        if (hits.Count > 1)
-            throw new TaktverkException(ErrorCodes.AmbiguousReference, $"{deviceRef} matches {hits.Count} devices.");
-
-        var hit = hits[0];
+        var hit = FindDevice(map, deviceRef);
+        var id = hit.Device.Id;
         var parameters = await MapAdapter.ReadParametersAsync(new DeviceLocation(hit.Track, hit.Steps, id), ct);
         var matched = string.IsNullOrWhiteSpace(query)
             ? parameters
@@ -94,6 +75,35 @@ public sealed partial class TaktverkEngine
                 p.OriginalName.Length > 0 && p.OriginalName != p.Name ? p.OriginalName : null,
                 p.Value, p.Min, p.Max, p.IsQuantized, p.IsEnabled, p.Automation, p.Display))],
             offset + take < matched.Count ? (offset + take).ToString() : null);
+    }
+
+    private sealed record DeviceHit(int Track, List<int> Steps, List<string> Path, DeviceState Device)
+    {
+        public DeviceLocation Location => new(Track, Steps, Device.Id);
+    }
+
+    private static DeviceHit FindDevice(SetMapState map, string deviceRef)
+    {
+        var id = Refs.DeviceId(deviceRef);
+        var hits = new List<DeviceHit>();
+        for (var t = 0; t < map.Tracks.Count; t++)
+            Find(map.Tracks[t].Devices, [], [map.Tracks[t].Name], t);
+        void Find(IReadOnlyList<DeviceState> devices, List<int> steps, List<string> path, int track)
+        {
+            for (var d = 0; d < devices.Count; d++)
+            {
+                List<int> here = [.. steps, d];
+                List<string> named = [.. path, devices[d].Name];
+                if (devices[d].Id == id) hits.Add(new DeviceHit(track, here, named, devices[d]));
+                for (var c = 0; c < devices[d].Chains.Count; c++)
+                    Find(devices[d].Chains[c].Devices, [.. here, c], [.. named, devices[d].Chains[c].Name], track);
+            }
+        }
+        if (hits.Count == 0)
+            throw new TaktverkException(ErrorCodes.StaleReference, $"No device matches {deviceRef}. It may have been removed. Call map_set again.");
+        if (hits.Count > 1)
+            throw new TaktverkException(ErrorCodes.AmbiguousReference, $"{deviceRef} matches {hits.Count} devices.");
+        return hits[0];
     }
 
     private static DeviceView ViewDevice(DeviceState device) => new(

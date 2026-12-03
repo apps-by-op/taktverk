@@ -9,8 +9,11 @@ public static class Capability
     public const string DeleteClip = "delete_clip";
     public const string ReadArrangement = "read_arrangement";
     public const string ReadDevices = "read_devices";
+    public const string CreateClip = "create_clip";
+    public const string WriteParameters = "write_parameters";
 
-    public static readonly IReadOnlyList<string> All = [ReadSet, ReadNotes, DuplicateClip, WriteNotes, DeleteClip, ReadArrangement, ReadDevices];
+    public static readonly IReadOnlyList<string> All =
+        [ReadSet, ReadNotes, DuplicateClip, WriteNotes, DeleteClip, ReadArrangement, ReadDevices, CreateClip, WriteParameters];
 }
 
 /// <summary>What an adapter is and what it can actually do. Verification says how far it has been
@@ -43,11 +46,15 @@ public interface ILiveAdapter
 /// <summary>Opaque references handed to clients. They embed ids, never names or bare indices.</summary>
 public static class Refs
 {
+    /// <summary>The name an adapter reports for a set that has never been saved.</summary>
+    public const string UnsavedSetName = "(unsaved set)";
+
     public static string Set(SetState set) => SetOf(set.InstanceId);
     public static string SetOf(string instanceId) => "set:" + Fingerprint.Hash(instanceId, 16);
     public static string Device(string deviceId) => "dev:" + deviceId;
     public static string Parameter(string parameterId) => "par:" + parameterId;
     public static string DeviceId(string deviceRef) => Strip(deviceRef, "dev:");
+    public static string ParameterId(string parameterRef) => Strip(parameterRef, "par:");
     public static string Track(string trackId) => "trk:" + trackId;
     public static string Clip(string clipId) => "clip:" + clipId;
     public static string Slot(string trackId, string sceneId) => $"slot:{trackId}/{sceneId}";

@@ -32,6 +32,13 @@ public sealed class FixtureArrangementClip
     public double Start { get; set; }
     public double End { get; set; }
     public bool Muted { get; set; }
+    /// <summary>Clip-time position that plays at Start. Default 0.</summary>
+    public double StartMarker { get; set; }
+    public double? LoopStart { get; set; }
+    public double? LoopEnd { get; set; }
+    public bool Looping { get; set; }
+    public int[]? Signature { get; set; }
+    public List<Note> Notes { get; set; } = [];
 }
 
 public sealed class FixtureDevice
@@ -102,7 +109,7 @@ public sealed class FixtureClip
 
 /// <summary>A synthetic in-memory Live set. It is the adapter used in CI and by anyone without Live,
 /// and it can inject faults so interrupted writes are testable.</summary>
-public sealed class FixtureAdapter : ILiveAdapter, ISetMapAdapter
+public sealed class FixtureAdapter : ILiveAdapter, ISetMapAdapter, IArrangementAdapter, IParameterAdapter
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly Lock _gate = new();
@@ -228,6 +235,70 @@ public sealed class FixtureAdapter : ILiveAdapter, ISetMapAdapter
                 p.Id, p.Name, p.OriginalName ?? p.Name, p.Value, p.Min, p.Max, p.IsQuantized, p.IsEnabled, p.Automation, p.Display))]);
         }
     }
+
+    private FixtureParameter Parameter(DeviceLocation device, string parameterId)
+    {
+        var devices = Devices(MapTracks().ElementAt(device.TrackIndex));
+        FixtureDevice? found = null;
+        for (var i = 0; i < device.Steps.Count; i += 2)
+        {
+            found = devices[device.Steps[i]];
+            if (i + 1 < device.Steps.Count) devices = found.Chains[device.Steps[i + 1]].Devices;
+        }
+        return found?.Id == device.DeviceId && found.Parameters.FirstOrDefault(p => p.Id == parameterId) is { } parameter
+            ? parameter
+            : throw new InvalidOperationException("The parameter is no longer there.");
+    }
+
+    private static string Display(double value) => value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    // ── IParameterAdapter ────────────────────────────────────────────────────
+
+    public Task<string?> DisplayForValueAsync(DeviceLocation device, string parameterId, double value, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            BeforeRead?.Invoke();
+            ReadCount++;
+            Parameter(device, parameterId);
+            return Task.FromResult<string?>(Display(value));
+        }
+    }
+
+    public Task SetParameterAsync(DeviceLocation device, string parameterId, double value, CancellationToken ct = default) =>
+        Write(Capability.WriteParameters, () =>
+        {
+            var parameter = Parameter(device, parameterId);
+            parameter.Value = value;
+            parameter.Display = Display(value);
+        });
+
+    // ── IArrangementAdapter ──────────────────────────────────────────────────
+
+    public Task<ArrangementClipDetail> ReadArrangementClipAsync(int trackIndex, string clipId, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            BeforeRead?.Invoke();
+            ReadCount++;
+            var c = MapTracks().ElementAt(trackIndex).Arrangement.FirstOrDefault(x => x.Id == clipId)
+                ?? throw new TaktverkException(ErrorCodes.StaleReference, "The Arrangement clip is no longer there. Call map_set again.");
+            return Task.FromResult(new ArrangementClipDetail(c.Id, c.Name, c.Start, c.End, c.StartMarker,
+                c.LoopStart ?? 0, c.LoopEnd ?? c.StartMarker + (c.End - c.Start), c.Looping,
+                c.Signature is { } s ? new TimeSignature(s[0], s[1]) : new TimeSignature(_state.Signature[0], _state.Signature[1]),
+                [.. c.Notes]));
+        }
+    }
+
+    public Task CreateClipAsync(int trackIndex, int slotIndex, double lengthBeats, string name, CancellationToken ct = default) =>
+        Write(Capability.CreateClip, () =>
+        {
+            if (Slot(trackIndex, slotIndex) is not null) throw new InvalidOperationException("The target slot is not empty.");
+            _state.Tracks[trackIndex].Slots[slotIndex] = new FixtureClip
+            {
+                Id = "c" + Guid.NewGuid().ToString("N")[..10], Name = name, IsMidi = true, Length = lengthBeats, Signature = [4, 4],
+            };
+        });
 
     public Task<ClipState?> ReadClipAsync(int trackIndex, int slotIndex, CancellationToken ct = default)
     {

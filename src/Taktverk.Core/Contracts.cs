@@ -93,7 +93,52 @@ public sealed record OperationResponse(
     bool Replayed,
     IReadOnlyList<StepRecord> Steps,
     string? CreatedClipRef,
-    string TargetSlotRef,
+    string? TargetSlotRef,
     string CurrentState,
     bool RestoreAvailable,
-    string Message);
+    string Message,
+    ParameterOutcome? Parameter = null);
+
+/// <summary>Where a parameter operation stands: the value before, the value asked for and what Live shows now.</summary>
+public sealed record ParameterOutcome(
+    string ParameterRef, string Name, string DeviceName, double Before, double Requested, double? Current, string? CurrentDisplay);
+
+public sealed record TransitionSource(
+    string TrackRef, string TrackName, TimelinePoint Start, TimelinePoint End, IReadOnlyList<string> Clips, int NoteCount, string Fingerprint);
+
+public sealed record TransitionRecipeView(string Name, int Version, string Style, int Bars, int? Pitch, string? PitchName);
+
+/// <summary>Notes are positioned in the new clip: bar 1 is the first bar of the stretch. PerBar counts changes for each bar.</summary>
+public sealed record TransitionDiff(
+    int NoteCountBefore, int NoteCountAfter,
+    IReadOnlyList<int> RemovedPerBar, IReadOnlyList<int> AddedPerBar,
+    IReadOnlyList<NoteView> Removed, IReadOnlyList<NoteView> Added, int NotesOmitted, string Summary);
+
+public sealed record TransitionPreviewResponse(
+    string PlanId,
+    string SetRef,
+    IReadOnlyList<string> Preconditions,
+    TransitionSource Source,
+    PlanTarget Target,
+    TransitionRecipeView Recipe,
+    TransitionDiff Diff,
+    IReadOnlyList<string> Steps,
+    PlanExpected Expected,
+    IReadOnlyList<string> Notes,
+    int LiveWrites);
+
+public sealed record ParameterDiff(
+    string ParameterRef, string Name, double Before, string? BeforeDisplay, double After, string? AfterDisplay,
+    double Min, double Max, bool IsQuantized, string Summary);
+
+public sealed record ParameterPreviewResponse(
+    string PlanId,
+    string SetRef,
+    IReadOnlyList<string> Preconditions,
+    string DeviceRef,
+    string DeviceName,
+    string TrackName,
+    IReadOnlyList<string> Path,
+    ParameterDiff Diff,
+    IReadOnlyList<string> Steps,
+    int LiveWrites);

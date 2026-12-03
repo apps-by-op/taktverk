@@ -169,4 +169,89 @@ public sealed class LiveIntegrationTests(ITestOutputHelper output)
         Assert.Equal(OperationStatus.Restored, restored.Status);
         Assert.Null((await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.Scene == 2).Clip);
     }
+
+    /// <summary>Stage 4 on the test set: a four-bar transition from the Arrangement into an empty Session slot,
+    /// and one parameter change, each applied, read back and restored.</summary>
+    [LiveFact(writes: true)]
+    public async Task Live_transition_and_parameter_change_on_the_test_set()
+    {
+        using var adapter = new AbletonMcpBridgeAdapter();
+        using var journal = new Journal(":memory:");
+        var engine = new TaktverkEngine(adapter, journal);
+
+        var set = await engine.InspectSetAsync();
+        var percTracks = set.Tracks!.Where(t => t.Clips.Any(c => c.Name == "Perc" && c.Scene == 1)).ToList();
+        Assert.True(set.Tempo == 145 && set.TimeSignature == "4/4" && set.TrackCount <= 4 && percTracks.Count == 2,
+            "This does not look like the acceptance test set (145 BPM, 4/4, two tracks with a clip named 'Perc' in scene 1). Refusing to write.");
+        var track = percTracks[1];
+        var target = (await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.First(s => s.Clip is null);
+        var map = await engine.MapSetAsync(includeDevices: true);
+        var arrangement = map.Tracks.Single(t => t.TrackRef == track.TrackRef).ArrangementClips;
+        Assert.True(arrangement.Count > 0 && arrangement[0].Start.Beats == 0 && arrangement[0].End.Beats >= 16,
+            "The second Perc track needs an Arrangement MIDI clip covering bars 1-4.");
+
+        // Transition: preview writes nothing, apply creates the clip, restore removes it.
+        var preview = await engine.PreviewTransitionAsync(set.SetRef, track.TrackRef, target.SlotRef, 5, new TransitionRequest("thin_out", 4));
+        output.WriteLine($"transition preview: {preview.Diff.Summary} removed per bar [{string.Join(", ", preview.Diff.RemovedPerBar)}]");
+        Assert.Null((await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.SlotRef == target.SlotRef).Clip);
+        var requestId = "live-t-" + Guid.NewGuid().ToString("N");
+        var clock = Stopwatch.StartNew();
+        var applied = await engine.ApplyPlanAsync(preview.PlanId, requestId);
+        output.WriteLine($"apply transition: {applied.Status} in {clock.ElapsedMilliseconds} ms - {applied.Message}");
+        Assert.Equal(OperationStatus.Applied, applied.Status);
+        var clip = await engine.InspectClipAsync(set.SetRef, applied.CreatedClipRef!);
+        Assert.Equal(preview.Expected.Fingerprint, clip.Fingerprint);
+        Assert.Equal(preview.Diff.NoteCountAfter, clip.NoteCount);
+        Assert.True((await engine.ApplyPlanAsync(preview.PlanId, requestId)).Replayed);
+
+        // The same transition as build_up cannot land on the now occupied slot.
+        var occupied = await Assert.ThrowsAsync<TaktverkException>(() =>
+            engine.PreviewTransitionAsync(set.SetRef, track.TrackRef, target.SlotRef, 5, new TransitionRequest("build_up", 4)));
+        Assert.Equal(ErrorCodes.TargetOccupied, occupied.Code);
+        var refused = await Assert.ThrowsAsync<IOException>(() => adapter.CreateClipAsync(track.Position - 1, target.Scene - 1, 16, "must not exist"));
+        output.WriteLine($"guarded create onto occupied slot: {refused.Message}");
+        Assert.Equal(clip.Fingerprint, (await engine.InspectClipAsync(set.SetRef, applied.CreatedClipRef!)).Fingerprint);
+
+        if (Environment.GetEnvironmentVariable("TAKTVERK_LIVE_KEEP") == "1")
+            output.WriteLine($"Transition left in scene {target.Scene} for listening. Delete it by hand afterwards.");
+        else
+        {
+            Assert.Equal(OperationStatus.Restored, (await engine.RestoreOperationAsync(requestId)).Status);
+            Assert.Null((await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.SlotRef == target.SlotRef).Clip);
+        }
+
+        // Parameter: the first continuous, enabled, unautomated parameter found on any device.
+        static IEnumerable<DeviceView> Flatten(IEnumerable<DeviceView> devices) =>
+            devices.SelectMany(d => new[] { d }.Concat(Flatten((d.Chains ?? []).SelectMany(c => c.Devices))));
+        (DeviceView Device, ParameterView Parameter)? pick = null;
+        foreach (var device in map.Tracks.SelectMany(t => Flatten(t.Devices)).Take(12))
+        {
+            var parameters = (await engine.InspectDeviceAsync(set.SetRef, device.DeviceRef, limit: 64)).Parameters;
+            if (parameters.FirstOrDefault(p => !p.IsQuantized && p.IsEnabled && p.Automation == "none" && p.Max > p.Min) is { } found)
+            {
+                pick = (device, found);
+                break;
+            }
+        }
+        Assert.True(pick is not null, "No changeable parameter found on the first devices of the test set.");
+        var (chosen, parameter) = pick!.Value;
+        var range = parameter.Max - parameter.Min;
+        var value = parameter.Value > parameter.Min + range / 2 ? parameter.Value - range * 0.1 : parameter.Value + range * 0.1;
+
+        var change = await engine.PreviewParameterChangeAsync(set.SetRef, chosen.DeviceRef, parameter.ParameterRef, value);
+        output.WriteLine($"parameter preview: {change.Diff.Summary}");
+        var parameterRequest = "live-p-" + Guid.NewGuid().ToString("N");
+        clock.Restart();
+        var set1 = await engine.ApplyPlanAsync(change.PlanId, parameterRequest);
+        output.WriteLine($"apply parameter: {set1.Status} in {clock.ElapsedMilliseconds} ms - {set1.Message}");
+        Assert.Equal(OperationStatus.Applied, set1.Status);
+        Assert.Equal(value, set1.Parameter!.Current!.Value, 3);
+        Assert.Equal(change.Diff.AfterDisplay, set1.Parameter.CurrentDisplay);
+        Assert.True((await engine.ApplyPlanAsync(change.PlanId, parameterRequest)).Replayed);
+
+        var back = await engine.RestoreOperationAsync(parameterRequest);
+        output.WriteLine($"restore parameter: {back.Status} - {back.Message}");
+        Assert.Equal(OperationStatus.Restored, back.Status);
+        Assert.Equal(parameter.Value, back.Parameter!.Current!.Value, 3);
+    }
 }

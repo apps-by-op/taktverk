@@ -1,5 +1,5 @@
 {
-  "_comment": "Synthetic example. An artist profile is optional local input for later Taktverk versions; v0.1 does not read it. Keep your own profile out of Git.",
+  "_comment": "Synthetic example. An artist profile is optional. Copy it to artist-profile.json beside the journal (default ~/.taktverk/) and edit it by hand; get_profile reads it. Keep your own profile out of Git.",
   "name": "Example Artist",
   "defaults": {
     "tempo": 124,

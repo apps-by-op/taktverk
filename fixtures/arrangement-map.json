@@ -2,7 +2,7 @@
   "name": "arrangement-map",
   "tempo": 120,
   "signature": [4, 4],
-  "scenes": [{ "id": "scene1", "name": "" }],
+  "scenes": [{ "id": "scene1", "name": "" }, { "id": "scene2", "name": "" }],
   "locators": [
     { "id": "locBreak", "name": "Break", "time": 32 },
     { "id": "locIntro", "name": "Intro", "time": 0 },
@@ -14,8 +14,28 @@
       "id": "trkKick", "name": "Kick", "kind": "midi", "group": "grpDrums",
       "devices": ["Drum Rack"],
       "arrangement": [
-        { "id": "arrKick1", "name": "Kick A", "start": 0, "end": 32 },
-        { "id": "arrKick2", "name": "Kick A", "start": 48, "end": 64 }
+        { "id": "arrKick1", "name": "Kick A", "start": 0, "end": 32, "looping": true, "loopStart": 0, "loopEnd": 4, "notes": [
+            { "pitch": 36, "start": 0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 0.5, "duration": 0.25, "velocity": 70 },
+            { "pitch": 36, "start": 1, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 1.5, "duration": 0.25, "velocity": 70 },
+            { "pitch": 36, "start": 2, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 2.5, "duration": 0.25, "velocity": 70 },
+            { "pitch": 38, "start": 2.75, "duration": 0.25, "velocity": 50 },
+            { "pitch": 36, "start": 3, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 3.5, "duration": 0.25, "velocity": 80 }
+          ] },
+        { "id": "arrKick2", "name": "Kick A", "start": 48, "end": 64, "looping": true, "loopStart": 0, "loopEnd": 4, "notes": [
+            { "pitch": 36, "start": 0, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 0.5, "duration": 0.25, "velocity": 70 },
+            { "pitch": 36, "start": 1, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 1.5, "duration": 0.25, "velocity": 70 },
+            { "pitch": 36, "start": 2, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 2.5, "duration": 0.25, "velocity": 70 },
+            { "pitch": 38, "start": 2.75, "duration": 0.25, "velocity": 50 },
+            { "pitch": 36, "start": 3, "duration": 0.25, "velocity": 100 },
+            { "pitch": 42, "start": 3.5, "duration": 0.25, "velocity": 80 }
+          ] }
       ]
     },
     {

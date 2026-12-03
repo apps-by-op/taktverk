@@ -23,17 +23,23 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
         return new CapabilitiesResponse(
             "taktverk", ServerVersion, info,
             ["get_capabilities", "inspect_set", "inspect_clip", "preview_variation", "apply_plan", "get_operation", "restore_operation",
-             "analyze_audio", "analyze_low_end", "compare_audio", "map_set", "inspect_device"],
+             "analyze_audio", "analyze_low_end", "compare_audio", "map_set", "inspect_device", "preview_transition", "preview_parameter_change", "get_profile", "save_preference",
+             "index_library", "search_library"],
             [new RecipeInfo(GhostNotesRecipe.Name, GhostNotesRecipe.Version,
                 "Duplicate a four-bar 4/4 Session MIDI clip to an empty slot on the same track and add a few soft notes on a pitch the clip already uses.",
-                [Capability.ReadSet, Capability.ReadNotes, Capability.DuplicateClip, Capability.WriteNotes])],
+                [Capability.ReadSet, Capability.ReadNotes, Capability.DuplicateClip, Capability.WriteNotes]),
+             new RecipeInfo(TransitionRecipe.Name, TransitionRecipe.Version,
+                "Turn 4, 8 or 16 bars of one MIDI track's Arrangement into a transition (thin_out or build_up) as a new Session clip in an empty slot on the same track. The Arrangement is not changed.",
+                [Capability.ReadSet, Capability.ReadArrangement, Capability.CreateClip, Capability.WriteNotes])],
             [
                 "Positions and lengths are in quarter-note beats from the clip start; bar and beat are 1-based.",
                 "Pitch is MIDI 0–127. Pitch names use C4 = 60; Live's piano roll labels the same key C3.",
                 "Velocity is Live's 1–127 scale.",
                 "References (setRef, trackRef, clipRef, slotRef) are valid for one opening of a set. Reopening the set invalidates them and any plan built on them.",
-                "preview_variation never writes to Live. Only apply_plan and restore_operation write.",
+                "preview_variation, preview_transition and preview_parameter_change never write to Live. Only apply_plan and restore_operation write.",
+                "A parameter is changed only when it is enabled and not automated, to a value inside its range; restore_operation sets the old value back while the parameter still holds the applied value.",
                 "map_set and inspect_device are read-only. Arrangement positions are beats from the start of the timeline, with bar and seconds computed from the set's current tempo and time signature.",
+                "index_library reads file names in folders the producer has named and stores a local index; search_library states the source of every hit and whether the file still exists.",
                 "analyze_audio, analyze_low_end and compare_audio read local WAV files only. They work without Live and never write.",
             ]);
     }
@@ -158,7 +164,9 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 128)
             throw new TaktverkException(ErrorCodes.InvalidArgument, "requestId must be a non-empty string of at most 128 characters, unique per intended apply.");
         var plan = journal.GetPlan(planId)
-            ?? throw new TaktverkException(ErrorCodes.PlanNotFound, $"No plan '{planId}'. Call preview_variation first.");
+            ?? throw new TaktverkException(ErrorCodes.PlanNotFound, $"No plan '{planId}'. Call a preview tool first.");
+        if (plan.Kind == PlanKind.Parameter) return await ApplyParameterAsync(plan, requestId, ct);
+        var transition = plan.Kind == PlanKind.Transition;
 
         using var _ = await LockSetAsync(plan.SetRef, ct);
         if (journal.GetOperation(requestId) is { } existing)
@@ -171,7 +179,7 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
 
         var now = DateTime.UtcNow.ToString("O");
         var operation = new OperationRecord(requestId, plan.PlanId, plan.PlanHash, OperationStatus.InProgress,
-            [new StepRecord(StepDuplicate, "pending"), new StepRecord(StepAddNotes, "pending")], null, null, "", now, now);
+            [new StepRecord(FirstStep(plan), "pending"), new StepRecord(StepAddNotes, "pending")], null, null, "", now, now);
 
         // Re-check every precondition immediately before the first write.
         int trackIndex, sourceSlot, targetSlot;
@@ -179,23 +187,36 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
         {
             var set = await adapter.ReadSetAsync(ct);
             Refs.RequireSet(set, plan.SetRef);
-            var source = Refs.ResolveClip(set, plan.SourceClipRef);
-            var target = Refs.ResolveSlot(set, plan.TargetSlotRef);
-            if (target.TrackIndex != source.TrackIndex)
-                throw new TaktverkException(ErrorCodes.Conflict, "The source clip has moved to another track since the preview.");
-            if (target.Clip is not null)
-                throw new TaktverkException(ErrorCodes.TargetOccupied, $"The target slot now holds '{target.Clip.Name}'. It was left untouched.");
-            var clip = await adapter.ReadClipAsync(source.TrackIndex, source.SlotIndex, ct);
-            if (clip is null || Fingerprint.Of(clip) != plan.SourceFingerprint)
-                throw new TaktverkException(ErrorCodes.Conflict, "The source clip was edited since the preview.");
-            (trackIndex, sourceSlot, targetSlot) = (source.TrackIndex, source.SlotIndex, target.SlotIndex);
+            var target = Refs.ResolveSlot(set, plan.TargetSlotRef!);
+            if (transition)
+            {
+                if (Refs.ResolveTrack(set, plan.TrackRef!).Index != target.TrackIndex)
+                    throw new TaktverkException(ErrorCodes.Conflict, "The target slot is no longer on the source track.");
+                if (target.Clip is not null)
+                    throw new TaktverkException(ErrorCodes.TargetOccupied, $"The target slot now holds '{target.Clip.Name}'. It was left untouched.");
+                if (!await StretchIntactAsync(plan, ct))
+                    throw new TaktverkException(ErrorCodes.Conflict, "The Arrangement stretch was edited since the preview.");
+                (trackIndex, sourceSlot, targetSlot) = (target.TrackIndex, -1, target.SlotIndex);
+            }
+            else
+            {
+                var source = Refs.ResolveClip(set, plan.SourceClipRef);
+                if (target.TrackIndex != source.TrackIndex)
+                    throw new TaktverkException(ErrorCodes.Conflict, "The source clip has moved to another track since the preview.");
+                if (target.Clip is not null)
+                    throw new TaktverkException(ErrorCodes.TargetOccupied, $"The target slot now holds '{target.Clip.Name}'. It was left untouched.");
+                var clip = await adapter.ReadClipAsync(source.TrackIndex, source.SlotIndex, ct);
+                if (clip is null || Fingerprint.Of(clip) != plan.SourceFingerprint)
+                    throw new TaktverkException(ErrorCodes.Conflict, "The source clip was edited since the preview.");
+                (trackIndex, sourceSlot, targetSlot) = (source.TrackIndex, source.SlotIndex, target.SlotIndex);
+            }
         }
         catch (TaktverkException ex) when (ex.Code != ErrorCodes.AdapterUnavailable)
         {
             operation = operation with
             {
                 Status = OperationStatus.Conflict,
-                Steps = [new StepRecord(StepDuplicate, "skipped"), new StepRecord(StepAddNotes, "skipped")],
+                Steps = [new StepRecord(FirstStep(plan), "skipped"), new StepRecord(StepAddNotes, "skipped")],
                 Message = $"Conflict before the first write ({ex.Code}): {ex.Message} Nothing was written. Preview again to get a current plan.",
             };
             journal.InsertOperation(operation);
@@ -204,16 +225,18 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
 
         journal.InsertOperation(operation);
 
-        operation = Save(operation with { Steps = [new StepRecord(StepDuplicate, "started"), operation.Steps[1]] });
+        operation = Save(operation with { Steps = [new StepRecord(FirstStep(plan), "started"), operation.Steps[1]] });
         try
         {
-            await adapter.DuplicateClipAsync(trackIndex, sourceSlot, targetSlot, ct);
+            if (transition) await ArrangementAdapter.CreateClipAsync(trackIndex, targetSlot, plan.ClipLength, plan.ClipName ?? "Transition", ct);
+            else await adapter.DuplicateClipAsync(trackIndex, sourceSlot, targetSlot, ct);
             var copy = await adapter.ReadClipAsync(trackIndex, targetSlot, ct);
-            if (copy is null || Fingerprint.Of(copy) != plan.SourceFingerprint)
-                return await ReconcileAsync(operation, plan, false, "The copy did not match the source after duplication.", ct);
+            if (copy is null || Fingerprint.Of(copy) != BaseFingerprint(plan))
+                return await ReconcileAsync(operation, plan, false,
+                    transition ? "The new clip was not the expected empty clip after creation." : "The copy did not match the source after duplication.", ct);
             operation = Save(operation with
             {
-                Steps = [new StepRecord(StepDuplicate, "done"), new StepRecord(StepAddNotes, "started")],
+                Steps = [new StepRecord(FirstStep(plan), "done"), new StepRecord(StepAddNotes, "started")],
                 CreatedClipRef = Refs.Clip(copy.Id),
                 ReceiptFingerprint = Fingerprint.Receipt(copy),
             });
@@ -231,7 +254,10 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
     {
         var (operation, plan) = Load(requestId);
         using var _ = await LockSetAsync(plan.SetRef, ct);
-        return await ReconcileAsync(journal.GetOperation(requestId) ?? operation, plan, false, null, ct);
+        operation = journal.GetOperation(requestId) ?? operation;
+        return plan.Kind == PlanKind.Parameter
+            ? await ReconcileParameterAsync(operation, plan, false, null, ct)
+            : await ReconcileAsync(operation, plan, false, null, ct);
     }
 
     /// <summary>Deletes the clip an operation created, but only while it still matches the receipt.</summary>
@@ -240,6 +266,8 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
         var (_, plan) = Load(requestId);
         using var _lock = await LockSetAsync(plan.SetRef, ct);
         var operation = journal.GetOperation(requestId)!;
+        if (plan.Kind == PlanKind.Parameter) return await RestoreParameterAsync(operation, plan, ct);
+        var untouched = plan.Kind == PlanKind.Transition ? "The Arrangement was not touched." : "The original clip was not touched.";
         if (operation.Status == OperationStatus.Restored)
             return Respond(operation, plan, true, "missing", false);
         if (operation.Status is not (OperationStatus.Applied or OperationStatus.Partial))
@@ -248,7 +276,7 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
 
         var set = await adapter.ReadSetAsync(ct);
         Refs.RequireSet(set, plan.SetRef);
-        var slot = Refs.ResolveSlot(set, plan.TargetSlotRef);
+        var slot = Refs.ResolveSlot(set, plan.TargetSlotRef!);
         var clip = slot.Clip is null ? null : await adapter.ReadClipAsync(slot.TrackIndex, slot.SlotIndex, ct);
         if (clip is null)
         {
@@ -275,7 +303,7 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
         catch (Exception ex) when (ex is not OperationCanceledException) { error = ex.Message; }
 
         bool gone;
-        try { gone = Refs.ResolveSlot(await adapter.ReadSetAsync(ct), plan.TargetSlotRef).Clip is null; }
+        try { gone = Refs.ResolveSlot(await adapter.ReadSetAsync(ct), plan.TargetSlotRef!).Clip is null; }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             operation = Save(operation with
@@ -298,7 +326,7 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
         {
             Status = OperationStatus.Restored,
             Steps = [.. operation.Steps.SkipLast(1), new StepRecord(StepRestore, "done")],
-            Message = "Verified: the created clip was deleted and the target slot is empty again. The original clip was not touched.",
+            Message = $"Verified: the created clip was deleted and the target slot is empty again. {untouched}",
         });
         return Respond(operation, plan, false, "missing", false);
     }
@@ -327,9 +355,9 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
                 return Respond(keep ? operation : Save(operation with { Status = OperationStatus.Unknown, Message = note }),
                     plan, replayed, "unverified", false, settled ? note : null);
             }
-            var slot = Refs.ResolveSlot(set, plan.TargetSlotRef);
+            var slot = Refs.ResolveSlot(set, plan.TargetSlotRef!);
             clip = slot.Clip is null ? null : await adapter.ReadClipAsync(slot.TrackIndex, slot.SlotIndex, ct);
-            sourceIntact = await SourceIntactAsync(set, plan, ct);
+            sourceIntact = plan.Kind == PlanKind.Transition ? await StretchIntactAsync(plan, ct) : await SourceIntactAsync(set, plan, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -347,7 +375,10 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
             return Respond(operation, plan, replayed, state, state == "matches_receipt");
         }
 
-        var sourceNote = sourceIntact ? " The original clip is verified unchanged." : " Warning: the original clip no longer matches its snapshot.";
+        var transition = plan.Kind == PlanKind.Transition;
+        var sourceNote = transition
+            ? sourceIntact ? " The Arrangement stretch is verified unchanged." : " Warning: the Arrangement stretch no longer matches its snapshot."
+            : sourceIntact ? " The original clip is verified unchanged." : " Warning: the original clip no longer matches its snapshot.";
         if (clip is null)
         {
             if (wasFailed) return Respond(operation, plan, replayed, "missing", false);
@@ -383,22 +414,24 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
             return Respond(Save(operation with
             {
                 Status = OperationStatus.Applied,
-                Steps = [new StepRecord(StepDuplicate, "done"), new StepRecord(StepAddNotes, "done")],
+                Steps = [new StepRecord(FirstStep(plan), "done"), new StepRecord(StepAddNotes, "done")],
                 CreatedClipRef = clipRef,
                 ReceiptFingerprint = Fingerprint.Receipt(clip),
-                Message = $"Verified by reading back: the variation has {clip.Notes.Count} notes ({plan.SourceNoteCount} original + {plan.AddedNotes.Count} new).{sourceNote}"
+                Message = (transition
+                    ? $"Verified by reading back: the transition clip '{clip.Name}' has {clip.Notes.Count} notes (the stretch has {plan.SourceNoteCount}).{sourceNote}"
+                    : $"Verified by reading back: the variation has {clip.Notes.Count} notes ({plan.SourceNoteCount} original + {plan.AddedNotes.Count} new).{sourceNote}")
                     + (error is null ? "" : " The adapter reported an error after the write had already taken effect."),
             }), plan, replayed, "matches_receipt", true);
         }
-        if (fingerprint == plan.SourceFingerprint)
+        if (fingerprint == BaseFingerprint(plan) && (!transition || clip.Name == plan.ClipName))
         {
             return Respond(Save(operation with
             {
                 Status = OperationStatus.Partial,
-                Steps = [new StepRecord(StepDuplicate, "done"), new StepRecord(StepAddNotes, "failed", error)],
+                Steps = [new StepRecord(FirstStep(plan), "done"), new StepRecord(StepAddNotes, "failed", error)],
                 CreatedClipRef = clipRef,
                 ReceiptFingerprint = Fingerprint.Receipt(clip),
-                Message = $"Partial: the copy exists in the target slot but the new notes were not added.{because}{sourceNote} Call restore_operation to delete the copy, then preview again.",
+                Message = $"Partial: the {(transition ? "new clip" : "copy")} exists in the target slot but the notes were not added.{because}{sourceNote} Call restore_operation to delete it, then preview again.",
             }), plan, replayed, "matches_receipt", true);
         }
         if (wasFailed) return Respond(operation, plan, replayed, "not_applicable", false);
@@ -406,7 +439,7 @@ public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal
         {
             Status = OperationStatus.Unknown,
             CreatedClipRef = operation.CreatedClipRef ?? clipRef,
-            Message = $"The target slot holds a clip that matches neither the plain copy nor the finished variation. It was left untouched; inspect it before doing anything else.{because}{sourceNote}",
+            Message = $"The target slot holds a clip that matches neither the first step nor the finished result. It was left untouched; inspect it before doing anything else.{because}{sourceNote}",
         }), plan, replayed, "modified", false);
     }
 

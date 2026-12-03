@@ -17,7 +17,27 @@ public sealed record PlanRecord(
     long Seed,
     int Pitch,
     IReadOnlyList<Note> AddedNotes,
-    string ExpectedFingerprint);
+    string ExpectedFingerprint,
+    string Kind = PlanKind.Variation,
+    // Transition: the clip is created empty, so its expected empty state replaces the source fingerprint.
+    string? BaseFingerprint = null,
+    string? TrackRef = null,
+    double StretchStart = 0,
+    double ClipLength = 0,
+    string? ClipName = null,
+    string? Style = null,
+    ParameterPlan? Parameter = null);
+
+public static class PlanKind
+{
+    public const string Variation = "variation";
+    public const string Transition = "transition";
+    public const string Parameter = "parameter";
+}
+
+public sealed record ParameterPlan(
+    string DeviceRef, string ParameterRef, string DeviceName, string ParameterName, string TrackName,
+    double OldValue, double NewValue, double Min, double Max, string? OldDisplay, string? NewDisplay);
 
 public static class OperationStatus
 {
@@ -42,7 +62,8 @@ public sealed record OperationRecord(
     string? ReceiptFingerprint,
     string Message,
     string CreatedUtc,
-    string UpdatedUtc);
+    string UpdatedUtc,
+    double? AppliedValue = null);
 
 /// <summary>Local SQLite record of plans and write attempts. It is what makes a repeated or
 /// interrupted request answerable after a server restart.</summary>

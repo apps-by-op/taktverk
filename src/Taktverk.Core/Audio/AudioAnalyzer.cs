@@ -36,6 +36,7 @@ public static class AudioAnalyzer
         "Sample peak is the largest sample value. True peak (dBTP) is the largest value after 4x oversampling with a 49-tap windowed sinc.",
         "Integrated loudness follows ITU-R BS.1770-4 (K-weighting, 400 ms blocks, -70 LUFS and -10 LU gates), every channel weighted 1.0. It is checked against sine references, not against the EBU compliance files.",
         "Correlation is the zero-lag correlation of left and right: 1 = mono, 0 = unrelated, -1 = opposite polarity. It is null for mono files and silence.",
+        "Each band also has its own correlation, measured on the band-limited left and right channels over the whole passage. It is null for mono files and for bands below about -80 dBFS.",
     ];
 
     // ── analyze_audio ────────────────────────────────────────────────────────
@@ -311,14 +312,35 @@ public static class AudioAnalyzer
 
             var bandPower = new double[Bands.Count][];
             var bandTotals = new double[Bands.Count];
+            static double? Correlation(double l, double r, double cross) => l > 1e-12 && r > 1e-12 ? cross / Math.Sqrt(l * r) : null;
+            var bandCorrelation = new double?[Bands.Count];
             for (var b = 0; b < Bands.Count; b++)
             {
-                bandPower[b] = HopPower(audio.Samples, rate, Bands[b], windowFrames, frames);
-                for (var w = 0; w < count; w++) bandTotals[b] += bandPower[b][w] * Length(w);
-                bandTotals[b] /= frames;
+                // Filter each channel once; the same band-limited signals give the level and the correlation.
+                var filtered = audio.Samples.Select(x => Dsp.BandPass(x, Bands[b].LowHz, Math.Min(Bands[b].HighHz, 0.45 * rate), rate)).ToArray();
+                bandPower[b] = new double[count];
+                foreach (var x in filtered)
+                    for (var i = 0; i < frames; i++) bandPower[b][i / windowFrames] += x[i] * x[i];
+                for (var w = 0; w < count; w++)
+                {
+                    bandTotals[b] += bandPower[b][w];
+                    bandPower[b][w] /= (double)Length(w) * channels;
+                }
+                bandTotals[b] /= (double)frames * channels;
+                if (channels >= 2)
+                {
+                    double left2 = 0, right2 = 0, cross = 0;
+                    for (var i = 0; i < frames; i++)
+                    {
+                        left2 += filtered[0][i] * filtered[0][i];
+                        right2 += filtered[1][i] * filtered[1][i];
+                        cross += filtered[0][i] * filtered[1][i];
+                    }
+                    // Below about -80 dBFS a band holds too little to say anything about its stereo image.
+                    bandCorrelation[b] = (left2 + right2) / (2.0 * frames) > 1e-8 ? Correlation(left2 / frames, right2 / frames, cross / frames) : null;
+                }
             }
 
-            static double? Correlation(double l, double r, double cross) => l > 1e-12 && r > 1e-12 ? cross / Math.Sqrt(l * r) : null;
             var correlation = new double?[count];
             if (channels >= 2)
                 for (var w = 0; w < count; w++) correlation[w] = Correlation(ll[w], rr[w], lr[w]);
@@ -330,7 +352,7 @@ public static class AudioAnalyzer
                 Overall = new AudioOverall(
                     R2(Dsp.AmplitudeDb(peak.Max())), R2(Dsp.AmplitudeDb(Dsp.TruePeak(audio.Samples))), R2(Dsp.PowerDb(totalPower)),
                     lufs is { } l ? R2(l) : null, overallCorrelation is { } oc ? R3(oc) : null,
-                    Bands.Select((band, b) => new BandLevel(band.Name, R2(Dsp.PowerDb(bandTotals[b])))).ToList()),
+                    Bands.Select((band, b) => new BandLevel(band.Name, R2(Dsp.PowerDb(bandTotals[b])), bandCorrelation[b] is { } bc ? R3(bc) : null)).ToList()),
                 WindowSeconds = (double)windowFrames / rate,
                 WindowFrames = windowFrames,
                 Frames = frames,

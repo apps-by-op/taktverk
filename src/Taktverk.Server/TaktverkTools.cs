@@ -66,6 +66,29 @@ public sealed class TaktverkTools(TaktverkEngine engine)
         CancellationToken ct = default) =>
         Run(() => engine.PreviewVariationAsync(setRef, sourceClipRef, targetSlotRef, recipe, seed, ct));
 
+    [McpServerTool(Name = "preview_transition", ReadOnly = true, Idempotent = true, UseStructuredContent = true)]
+    [Description("Plan a transition without touching Live: read 4, 8 or 16 bars of one MIDI track's Arrangement that end where a new section starts, and plan a new Session clip in an empty slot on the same track. Style thin_out removes the weakest notes, more towards the end; build_up adds repeats on one pitch, denser and louder towards the end. The Arrangement itself is never changed. Returns a planId and the diff per bar. Show the diff to the user before apply_plan.")]
+    public Task<ToolResult<TransitionPreviewResponse>> PreviewTransition(
+        [Description("setRef from inspect_set or map_set.")] string setRef,
+        [Description("trackRef of the MIDI track.")] string trackRef,
+        [Description("slotRef of an empty Session slot on the same track (inspect_set with scope 'slots').")] string targetSlotRef,
+        [Description("The bar where the next section starts, 1-based, for example the bar of a locator from map_set. The transition covers the bars before it.")] int endBar,
+        [Description("thin_out or build_up.")] string style,
+        [Description("Length in bars: 4, 8 or 16. Default 16.")] int bars = 16,
+        [Description("build_up only: the MIDI pitch to repeat. Default: the most used pitch in the stretch.")] int? pitch = null,
+        CancellationToken ct = default) =>
+        Run(() => engine.PreviewTransitionAsync(setRef, trackRef, targetSlotRef, endBar, new TransitionRequest(style, bars, pitch), ct));
+
+    [McpServerTool(Name = "preview_parameter_change", ReadOnly = true, Idempotent = true, UseStructuredContent = true)]
+    [Description("Plan one device parameter change without touching Live. Checks that the parameter exists, is enabled, is not automated and that the value is inside its range, and returns a planId with the value before and after as Live displays them. Show the diff to the user before apply_plan. restore_operation sets the old value back.")]
+    public Task<ToolResult<ParameterPreviewResponse>> PreviewParameterChange(
+        [Description("setRef from map_set.")] string setRef,
+        [Description("deviceRef from map_set.")] string deviceRef,
+        [Description("parameterRef from inspect_device.")] string parameterRef,
+        [Description("The new value in the parameter's own range (min to max from inspect_device), not the displayed unit.")] double value,
+        CancellationToken ct = default) =>
+        Run(() => engine.PreviewParameterChangeAsync(setRef, deviceRef, parameterRef, value, ct));
+
     [McpServerTool(Name = "apply_plan", Destructive = false, Idempotent = true, UseStructuredContent = true)]
     [Description("Apply a previewed plan. Re-checks every precondition, journals the request before the first write and reads the result back. status is applied, conflict, partial, unknown or failed. Repeating a requestId never writes twice; it returns the recorded outcome.")]
     public Task<ToolResult<OperationResponse>> ApplyPlan(
@@ -75,14 +98,14 @@ public sealed class TaktverkTools(TaktverkEngine engine)
         Run(() => engine.ApplyPlanAsync(planId, requestId, ct));
 
     [McpServerTool(Name = "get_operation", ReadOnly = true, Idempotent = true, UseStructuredContent = true)]
-    [Description("Status of an apply by requestId, reconciled against what Live shows now: recorded steps, whether the created clip still matches its receipt, and whether restore_operation is available. Use after a timeout or restart instead of retrying.")]
+    [Description("Status of an apply by requestId, reconciled against what Live shows now: recorded steps, whether the created clip or the changed parameter still matches its receipt, and whether restore_operation is available. Use after a timeout or restart instead of retrying.")]
     public Task<ToolResult<OperationResponse>> GetOperation(
         [Description("The requestId given to apply_plan.")] string requestId,
         CancellationToken ct = default) =>
         Run(() => engine.GetOperationAsync(requestId, ct));
 
     [McpServerTool(Name = "restore_operation", Destructive = true, Idempotent = true, UseStructuredContent = true)]
-    [Description("Undo an apply by deleting the clip it created, only while that clip still matches the receipt. If the user has edited the clip, nothing is deleted and a conflict is returned. The original clip is never touched.")]
+    [Description("Undo an apply. For a variation or transition: delete the clip it created, only while that clip still matches the receipt. For a parameter change: set the old value back, only while the parameter still holds the applied value. If the user has changed either since, nothing is touched and a conflict is returned. The original clip and the Arrangement are never touched.")]
     public Task<ToolResult<OperationResponse>> RestoreOperation(
         [Description("The requestId given to apply_plan.")] string requestId,
         CancellationToken ct = default) =>

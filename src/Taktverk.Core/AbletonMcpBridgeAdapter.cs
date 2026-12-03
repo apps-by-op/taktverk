@@ -11,7 +11,7 @@ public sealed record BridgeOptions(string? SessionFile = null, string Host = "12
 /// over its local TCP protocol: newline-terminated JSON with a per-launch session token.
 /// The script accepts several clients, so this runs beside the bridge's own MCP server.
 /// Nothing of the bridge is redistributed; all of its command names stay inside this class.</summary>
-public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILiveAdapter, ISetMapAdapter, IDisposable
+public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILiveAdapter, ISetMapAdapter, IArrangementAdapter, IParameterAdapter, IDisposable
 {
     public const string TestedScriptVersion = "2.1.0";
 
@@ -40,7 +40,8 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         var versions = new Dictionary<string, string> { ["testedRemoteScript"] = TestedScriptVersion };
         var limitations = new List<string>
         {
-            "Clips can be changed in Session View only. Notes that start before the clip start are not read.",
+            "Clips are created and changed in Session View only; the Arrangement is read, never written. Notes that start before the clip start are not read.",
+            "A parameter is addressed by Live object id. Whether Live accepts a value is only known from reading it back; a device may snap it to a nearby step.",
             "The set map reads racks four levels deep, at most 16 chains per rack and about 300 devices in all; what is left out is counted in chainsOmitted. Tempo automation and time-signature changes on the timeline are not read.",
             "Writes address the track and clip objects that were just read, by Live object id. Duplication is guarded inside Live so an occupied target slot is never overwritten. A scene inserted or deleted in the instant before a write can still shift the target row; the result is then reported as failed or unknown, not applied.",
             "Each write is its own Undo step in Live; use restore_operation rather than Undo.",
@@ -118,7 +119,7 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
 
         var name = Text(song["name"]);
         // The file path is deliberately not part of the identity: saving a set must not invalidate references.
-        return new SetState($"{_launchId}|{Id(song)}", name.Length > 0 ? name : "(unsaved set)", Number(song["tempo"]),
+        return new SetState($"{_launchId}|{Id(song)}", name.Length > 0 ? name : Refs.UnsavedSetName, Number(song["tempo"]),
             new TimeSignature((int)Number(song["signature_numerator"]), (int)Number(song["signature_denominator"])),
             [.. scenes.Select(s => new SceneState(Id(s!), Text(s!["name"])))], trackStates);
     }
@@ -245,7 +246,7 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
             [.. roots[i].Select(d => d.ToState())])).ToList();
 
         var name = Text(song["name"]);
-        return new SetMapState($"{_launchId}|{Id(song)}", name.Length > 0 ? name : "(unsaved set)", Number(song["tempo"]),
+        return new SetMapState($"{_launchId}|{Id(song)}", name.Length > 0 ? name : Refs.UnsavedSetName, Number(song["tempo"]),
             new TimeSignature((int)Number(song["signature_numerator"]), (int)Number(song["signature_denominator"])),
             Optional(song["song_length"]) ?? 0,
             [.. Items(head[1]).Select(c => new LocatorState(Id(c!), Text(c!["name"]), Number(c["time"])))], tracks);
@@ -269,6 +270,49 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
             i < shown.Count && shown[i]?["status"]?.ToString() == "success" ? shown[i]!["result"]?["result"]?.ToString() : null))];
     }
 
+    // ── IParameterAdapter ────────────────────────────────────────────────────
+
+    public async Task<string?> DisplayForValueAsync(DeviceLocation device, string parameterId, double value, CancellationToken ct = default)
+    {
+        var shown = await BatchAsync(false, ct, Call(["id", JsonNode.Parse(parameterId)], "str_for_value", JsonValue.Create(value)));
+        return shown[0]?["status"]?.ToString() == "success" ? shown[0]!["result"]?["result"]?.ToString() : null;
+    }
+
+    public Task SetParameterAsync(DeviceLocation device, string parameterId, double value, CancellationToken ct = default) =>
+        SendAsync(Set(["id", JsonNode.Parse(parameterId)], "value", JsonValue.Create(value)), ct);
+
+    // ── IArrangementAdapter ──────────────────────────────────────────────────
+
+    public async Task<ArrangementClipDetail> ReadArrangementClipAsync(int trackIndex, string clipId, CancellationToken ct = default)
+    {
+        var read = await BatchAsync(false, ct,
+            Get(["id", JsonNode.Parse(clipId)], ["name", "start_time", "end_time", "start_marker", "loop_start", "loop_end", "looping",
+                "signature_numerator", "signature_denominator", "is_midi_clip"]),
+            Command("clip_get_notes", new JsonObject
+            {
+                ["clip_path"] = new JsonArray("id", JsonNode.Parse(clipId)), ["from_time"] = -16384.0, ["time_span"] = 1048576.0,
+            }));
+        if (read.Any(r => r?["status"]?.ToString() != "success"))
+            throw new TaktverkException(ErrorCodes.StaleReference, "The Arrangement clip is no longer in the set or is not a MIDI clip. Call map_set again.");
+        var clip = Result(read[0]);
+        return new ArrangementClipDetail(clipId, Text(clip["name"]), Number(clip["start_time"]), Number(clip["end_time"]),
+            Number(clip["start_marker"]), Number(clip["loop_start"]), Number(clip["loop_end"]), IsTrue(clip["looping"]),
+            new TimeSignature((int)Number(clip["signature_numerator"]), (int)Number(clip["signature_denominator"])),
+            [.. Result(read[1])["notes"]!.AsArray().Select(ToNote)]);
+    }
+
+    /// <summary>Live refuses to create a clip in an occupied slot, so nothing is ever overwritten.</summary>
+    public async Task CreateClipAsync(int trackIndex, int slotIndex, double lengthBeats, string name, CancellationToken ct = default)
+    {
+        _clipIds.Remove((trackIndex, slotIndex));
+        await BatchAsync(true, ct,
+            Call(SlotPath(trackIndex, slotIndex), "create_clip", JsonValue.Create(lengthBeats)),
+            Set([.. SlotPath(trackIndex, slotIndex).Select(n => n!.DeepClone()), "clip"], "name", JsonValue.Create(name)));
+    }
+
+    private static Note ToNote(JsonNode? n) => new((int)Number(n!["pitch"]), Number(n["start_time"]), Number(n["duration"]), Number(n["velocity"]),
+        IsTrue(n["mute"]), Optional(n["probability"]), Optional(n["velocity_deviation"]), Optional(n["release_velocity"]));
+
     /// <summary>One batch, so it runs inside a single callback in Live with nothing able to interleave.
     /// Live's own duplicate overwrites an occupied target, so the batch first creates and deletes an empty
     /// clip there: Live refuses to create a clip in an occupied slot, which stops the batch before any harm.</summary>
@@ -286,9 +330,16 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         {
             ["clip_path"] = ClipPath(trackIndex, slotIndex),
             ["mode"] = "add",
-            ["notes"] = new JsonArray([.. notes.Select(n => (JsonNode)new JsonObject
+            ["notes"] = new JsonArray([.. notes.Select(n =>
             {
-                ["pitch"] = n.Pitch, ["start_time"] = n.Start, ["duration"] = n.Duration, ["velocity"] = n.Velocity, ["mute"] = n.Mute,
+                var note = new JsonObject
+                {
+                    ["pitch"] = n.Pitch, ["start_time"] = n.Start, ["duration"] = n.Duration, ["velocity"] = n.Velocity, ["mute"] = n.Mute,
+                };
+                if (n.Probability is { } probability) note["probability"] = probability;
+                if (n.VelocityDeviation is { } deviation) note["velocity_deviation"] = deviation;
+                if (n.ReleaseVelocity is { } release) note["release_velocity"] = release;
+                return (JsonNode)note;
             })]),
         }), ct);
 
@@ -306,7 +357,7 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
 
     private JsonArray ClipPath(int trackIndex, int slotIndex) => _clipIds.TryGetValue((trackIndex, slotIndex), out var id)
         ? ["id", JsonNode.Parse(id)]
-        : [.. SlotPath(trackIndex, slotIndex), "clip"];
+        : [.. SlotPath(trackIndex, slotIndex).Select(n => n!.DeepClone()), "clip"];
 
     /// <summary>The slot that holds the clip that was read, wherever that clip now sits.</summary>
     private JsonArray SlotOfClipPath(int trackIndex, int slotIndex) => _clipIds.TryGetValue((trackIndex, slotIndex), out var id)
@@ -323,6 +374,9 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         if (!ids) parameters["ids"] = false;
         return Command("lom_get", parameters);
     }
+
+    private static JsonObject Set(JsonArray path, string property, JsonNode value) =>
+        Command("lom_set", new JsonObject { ["path"] = path, ["property"] = property, ["value"] = value });
 
     private static JsonObject Call(JsonArray path, string method, params JsonNode[] args) =>
         Command("lom_call", new JsonObject { ["path"] = path, ["method"] = method, ["args"] = new JsonArray(args) });

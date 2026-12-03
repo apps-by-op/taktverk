@@ -1,4 +1,6 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+﻿using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
@@ -10,8 +12,12 @@ using Taktverk.Server;
 //   --adapter fixture --fixture <file.json> [--fixture-state <file.json>]
 //   --journal <file.db>              (default ~/.taktverk/journal.db)
 //   --session-file <file.json>       override the AbletonMCP session file location
+//   --library-index <file.json>      (default library-index.json beside the journal)
+//   --profile <file.json>            (default artist-profile.json beside the journal)
+//   --project-notes <file.json>      (default project-notes.json beside the journal)
 // Each option can also be given as an environment variable: TAKTVERK_ADAPTER, TAKTVERK_FIXTURE,
-// TAKTVERK_FIXTURE_STATE, TAKTVERK_JOURNAL, TAKTVERK_SESSION_FILE.
+// TAKTVERK_FIXTURE_STATE, TAKTVERK_JOURNAL, TAKTVERK_SESSION_FILE, TAKTVERK_LIBRARY_INDEX,
+// TAKTVERK_PROFILE, TAKTVERK_PROJECT_NOTES.
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.ClearProviders();
@@ -45,14 +51,29 @@ switch (adapterName)
 var journalPath = Setting("journal")
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".taktverk", "journal.db");
 
+var dataFolder = Path.GetDirectoryName(Path.GetFullPath(journalPath)) ?? ".";
+
 builder.Services.AddSingleton(adapter);
 builder.Services.AddSingleton(new Journal(journalPath));
+builder.Services.AddSingleton(new LibraryIndex(Setting("library-index") ?? Path.Combine(dataFolder, "library-index.json")));
+builder.Services.AddSingleton(new ProfileStore(
+    Setting("profile") ?? Path.Combine(dataFolder, "artist-profile.json"),
+    Setting("project-notes") ?? Path.Combine(dataFolder, "project-notes.json"), adapter));
 builder.Services.AddSingleton<TaktverkEngine>();
+// The output schemas list every property as required, so a null must be written as null, not left out:
+// clients that validate structured content against the schema reject an answer with a missing property.
+var toolJson = new JsonSerializerOptions(ModelContextProtocol.McpJsonUtilities.DefaultOptions)
+{
+    DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+};
+
 builder.Services
     .AddMcpServer(options => options.ServerInfo = new Implementation { Name = "taktverk", Version = TaktverkEngine.ServerVersion })
     .WithStdioServerTransport()
-    .WithTools<TaktverkTools>()
-    .WithTools<AudioTools>();
+    .WithTools<TaktverkTools>(toolJson)
+    .WithTools<AudioTools>(toolJson)
+    .WithTools<LibraryTools>(toolJson)
+    .WithTools<ProfileTools>(toolJson);
 
 await builder.Build().RunAsync();
 return 0;
