@@ -4,7 +4,7 @@ A local production assistant for Ableton Live. Taktverk is an MCP server that le
 
 It is deliberately small: a few tools that give correct answers about a real set, instead of a large tool library.
 
-> **Status: v0.1 pre-release.** The engine, the MCP server and the synthetic fixture adapter are covered by the test suite. The Ableton Live adapter has passed the basic read, apply and restore flow against one Live installation, with a known gap; see [Verified combinations](#verified-combinations).
+> **Status: v0.1 pre-release.** The engine, the MCP server and the synthetic fixture adapter are covered by the test suite. The Ableton Live adapter has passed the basic read, apply and restore flow against one Live installation, see [Verified combinations](#verified-combinations).
 
 ## What v0.1 does
 
@@ -97,9 +97,9 @@ The same operations are available as a typed C# library (`Taktverk.Core.Taktverk
 |---|---|---|
 | `fixture` | .NET 10.0.102, macOS 27.2 (arm64), MCP C# SDK 2.4.0, protocol revisions 2026-07-28 and 2025-06-18 | Test suite passes, including the full flow over stdio |
 | `ableton-mcp` | Protocol fake modelled on AbletonMCP remote script 2.1.0 | Protocol test passes |
-| `ableton-mcp` | Ableton Live 12.4.16 Suite, remote script 2.1.0, macOS 27.2 | Read, preview, apply, repeated request and restore pass on the acceptance test set (2026-12-03). Conflict and fault cases are verified on the fixture only |
+| `ableton-mcp` | Ableton Live 12.4.16 Suite, remote script 2.1.0, macOS 27.2 | Read, preview, apply, repeated request, stale-plan conflict, overwrite guard and restore pass on the test set (2026-12-03). Injected-fault cases are verified on the fixture only |
 
-Known gap in the Live adapter: the final precondition check and the write are separate calls addressed by track and slot position, so a change made in the set within that instant is not caught before the write. Use a test copy until this is closed.
+How the Live adapter writes: it addresses the track and clip objects it has just read by Live object id, and runs the duplicate as one batch inside Live that first proves the target slot is empty, so an occupied slot is never overwritten. Remaining limit: a scene inserted or deleted in the instant between the last read and the write can shift the target row; the copy then lands in another empty slot and the operation is reported as failed or unknown rather than applied.
 
 To verify against Live, open the test set described in [`docs/live-test-set.md`](docs/live-test-set.md) and run:
 

@@ -56,7 +56,7 @@ public sealed class LiveIntegrationTests(ITestOutputHelper output)
     }
 
     [LiveFact(writes: true)]
-    public async Task Live_acceptance_A_B_C_F_on_the_test_set()
+    public async Task Live_acceptance_A_B_C_D_F_on_the_test_set()
     {
         using var adapter = new AbletonMcpBridgeAdapter();
         using var journal = new Journal(":memory:");
@@ -69,6 +69,16 @@ public sealed class LiveIntegrationTests(ITestOutputHelper output)
         var track = percTracks[0];
         var source = track.Clips.Single(c => c.Scene == 1);
         var target = (await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.Scene == 2);
+        if (target.Clip is not null && Environment.GetEnvironmentVariable("TAKTVERK_LIVE_CLEAN") == "1")
+        {
+            // Remove a variation left by an earlier TAKTVERK_LIVE_KEEP run, but only if it is exactly that variation.
+            var left = await engine.InspectClipAsync(set.SetRef, target.Clip.ClipRef);
+            Assert.True(left.NoteCount == 18 && left.Notes!.Count(n => n.Pitch == 42 && n.Start is 14.5 or 15.5 && n.Velocity is 45 or 55) == 2,
+                "Scene 2 holds something other than an untouched test variation. Refusing to delete it.");
+            await adapter.DeleteClipAsync(track.Position - 1, 1);
+            output.WriteLine("Removed the variation left by an earlier run.");
+            target = (await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.Scene == 2);
+        }
         Assert.True(target.Clip is null, "Scene 2 on the first track must be empty before the test.");
         var before = await engine.InspectClipAsync(set.SetRef, source.ClipRef);
         Assert.Equal(16, before.NoteCount);
@@ -80,6 +90,10 @@ public sealed class LiveIntegrationTests(ITestOutputHelper output)
         var planAgain = await engine.PreviewVariationAsync(set.SetRef, source.ClipRef, target.SlotRef, recipe);
         Assert.Equal(plan.PlanId, planAgain.PlanId);
         Assert.Null((await engine.InspectSetAsync("slots", track.TrackRef)).Slots!.Single(s => s.Scene == 2).Clip);
+
+        // A second plan made while the slot is still empty; it goes stale once the first is applied (case D).
+        var stalePlan = await engine.PreviewVariationAsync(set.SetRef, source.ClipRef, target.SlotRef,
+            new RecipeRequest(GhostNotesRecipe.Name, Placements: [new Placement(4, 2.5, 50)]));
 
         // B
         var requestId = "live-" + Guid.NewGuid().ToString("N");
@@ -97,6 +111,19 @@ public sealed class LiveIntegrationTests(ITestOutputHelper output)
         var repeated = await engine.ApplyPlanAsync(plan.PlanId, requestId);
         Assert.True(repeated.Replayed);
         Assert.Equal(18, (await engine.InspectClipAsync(set.SetRef, applied.CreatedClipRef!)).NoteCount);
+
+        // D: the stale plan conflicts before any write, and the occupant is untouched.
+        var conflict = await engine.ApplyPlanAsync(stalePlan.PlanId, "live-stale-" + Guid.NewGuid().ToString("N"));
+        output.WriteLine($"stale plan: {conflict.Status} — {conflict.Message}");
+        Assert.Equal(OperationStatus.Conflict, conflict.Status);
+        Assert.Equal(copy.Fingerprint, (await engine.InspectClipAsync(set.SetRef, applied.CreatedClipRef!)).Fingerprint);
+
+        // The adapter's own guard: a duplicate aimed at the occupied slot is refused inside Live and changes nothing.
+        var refused = await Assert.ThrowsAsync<IOException>(() => adapter.DuplicateClipAsync(track.Position - 1, 0, 1));
+        output.WriteLine($"guarded duplicate onto occupied slot: {refused.Message}");
+        var afterGuard = await engine.InspectClipAsync(set.SetRef, applied.CreatedClipRef!);
+        Assert.Equal(copy.Fingerprint, afterGuard.Fingerprint);
+        Assert.Equal(before.Fingerprint, (await engine.InspectClipAsync(set.SetRef, source.ClipRef)).Fingerprint);
 
         // F (restore half; the listening half is manual). Set TAKTVERK_LIVE_KEEP=1 to leave the variation for listening.
         if (Environment.GetEnvironmentVariable("TAKTVERK_LIVE_KEEP") == "1")

@@ -14,8 +14,10 @@ Note that the clips are named `Perc`, not the tracks.
 - Two previews give the same plan and write nothing.
 - Applying the plan creates a copy in scene 2 with 18 notes: the 16 originals plus two on pitch 42 at beats 14.5 and 15.5 (bar 4, the "and" of 3 and of 4) with velocity 45 and 55. The original clip and track 2 are unchanged.
 - Repeating the same request id writes nothing more.
+- A second plan that was previewed before the apply is now stale: applying it gives `conflict` and writes nothing.
+- A duplicate aimed straight at the occupied slot is refused inside Live and changes nothing.
 - Restoring deletes the copy and leaves scene 2 empty.
 
-With `TAKTVERK_LIVE_KEEP=1` the copy is left in place so you can listen: launch scene 1 for the original and scene 2 for the variation, then delete the copy by hand.
+With `TAKTVERK_LIVE_KEEP=1` the copy is left in place so you can listen: launch scene 1 for the original and scene 2 for the variation, then delete the copy by hand, or set `TAKTVERK_LIVE_CLEAN=1` on the next run to have an untouched leftover variation removed first.
 
 The same set exists as a synthetic fixture in [`fixtures/acceptance-perc.json`](../fixtures/acceptance-perc.json).

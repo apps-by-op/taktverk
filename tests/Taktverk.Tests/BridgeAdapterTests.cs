@@ -48,6 +48,16 @@ public sealed class BridgeAdapterTests
             Assert.Equal(OperationStatus.Restored, restored.Status);
             Assert.Equal(3, bridge.Writes);
 
+            // The duplicate is guarded inside the bridge: an occupied target is refused and left intact,
+            // even though the fake (like Live) would overwrite it on a bare duplicate.
+            var again = await engine.PreviewVariationAsync(set.SetRef, track.Clips.Single().ClipRef, slots.Slots[1].SlotRef,
+                new RecipeRequest(GhostNotesRecipe.Name, Placements: [new Placement(4, 3.5, 45)]));
+            await engine.ApplyPlanAsync(again.PlanId, "bridge-2");
+            var occupant = (await adapter.ReadClipAsync(0, 1))!;
+            await Assert.ThrowsAsync<IOException>(() => adapter.DuplicateClipAsync(0, 0, 1));
+            Assert.Equal(Fingerprint.Of(occupant), Fingerprint.Of((await adapter.ReadClipAsync(0, 1))!));
+            Assert.Equal(occupant.Id, (await adapter.ReadClipAsync(0, 1))!.Id);
+
             // A new launch of the script issues a new token: old references must stop resolving.
             bridge.Relaunch();
             adapter.Dispose();
@@ -169,16 +179,28 @@ internal sealed class FakeBridge : IDisposable
                 var method = p["method"]!.ToString();
                 if (path[0]!.ToString() == "live_app")
                     return new JsonObject { ["method"] = method, ["result"] = method switch { "get_major_version" => 12, "get_minor_version" => 4, _ => 16 } };
-                var (track, slot) = (path[2]!.GetValue<int>(), path[4]!.GetValue<int>());
-                var slots = _set.Tracks[track].Slots;
+                var (slots, slot) = SlotAt(path);
                 if (method == "duplicate_clip_to")
                 {
-                    var to = p["args"]![0]!["$ref"]![4]!.GetValue<int>();
+                    var (targetSlots, to) = SlotAt(p["args"]![0]!["$ref"]!.AsArray());
                     var source = slots[slot] ?? throw new InvalidOperationException("No clip in that slot");
-                    if (slots[to] is not null) throw new InvalidOperationException("Target slot is not empty");
-                    slots[to] = new FixtureClip { Id = "copy", Name = source.Name, Length = source.Length, Notes = [.. source.Notes] };
+                    // Like Live: an occupied target is silently overwritten.
+                    targetSlots[to] = new FixtureClip { Id = "copy" + Writes, Name = source.Name, Length = source.Length, Notes = [.. source.Notes] };
                 }
-                else if (method == "delete_clip") slots[slot] = null;
+                else if (method == "create_clip")
+                {
+                    if (slots[slot] is not null) throw new InvalidOperationException("This clip slot already has a clip");
+                    slots[slot] = new FixtureClip { Id = "new" + Writes, Name = "", Length = p["args"]![0]!.GetValue<double>() };
+                    _guardDelete = true;
+                    return new JsonObject { ["method"] = method, ["result"] = null };
+                }
+                else if (method == "delete_clip")
+                {
+                    if (slots[slot] is null) throw new InvalidOperationException("No clip in that slot");
+                    slots[slot] = null;
+                    // The create/delete pair that guards a duplicate is not counted as a write of its own.
+                    if (_guardDelete) { _guardDelete = false; return new JsonObject { ["method"] = method, ["result"] = null }; }
+                }
                 else throw new InvalidOperationException("Object has no method '" + method + "'");
                 Writes++;
                 return new JsonObject { ["method"] = method, ["result"] = null };
@@ -203,8 +225,34 @@ internal sealed class FakeBridge : IDisposable
         }
     }
 
-    private FixtureClip ClipAt(JsonObject p) =>
-        _set.Tracks[p["track_index"]!.GetValue<int>()].Slots[p["clip_index"]!.GetValue<int>()] ?? throw new InvalidOperationException("No clip in that slot");
+    private bool _guardDelete;
+
+    private FixtureClip ClipAt(JsonObject p)
+    {
+        if (p["clip_path"] is JsonArray path)
+            return path.Count == 2 ? (FixtureClip)ById(path[1]!) : SlotAt([.. path.Take(path.Count - 1).Select(t => t!.DeepClone())]) is var (slots, slot) && slots[slot] is { } found
+                ? found : throw new InvalidOperationException("No clip in that slot");
+        return _set.Tracks[p["track_index"]!.GetValue<int>()].Slots[p["clip_index"]!.GetValue<int>()] ?? throw new InvalidOperationException("No clip in that slot");
+    }
+
+    private object ById(JsonNode id) => _ids.FirstOrDefault(pair => pair.Value == id.GetValue<int>()).Key
+        ?? throw new InvalidOperationException("Unknown id " + id);
+
+    /// <summary>Resolves the three slot path shapes the adapter uses.</summary>
+    private (List<FixtureClip?> Slots, int Slot) SlotAt(JsonArray path)
+    {
+        if (path[0]!.ToString() != "id")
+            return (_set.Tracks[path[2]!.GetValue<int>()].Slots, path[4]!.GetValue<int>());
+        var target = ById(path[1]!);
+        if (target is FixtureTrack track) return (track.Slots, path[3]!.GetValue<int>());
+        if (path[2]!.ToString() != "canonical_parent") throw new InvalidOperationException("Unsupported path");
+        foreach (var candidate in _set.Tracks)
+        {
+            var index = candidate.Slots.FindIndex(c => ReferenceEquals(c, target));
+            if (index >= 0) return (candidate.Slots, index);
+        }
+        throw new InvalidOperationException("The clip no longer exists");
+    }
 
     private object? Resolve(JsonArray path)
     {

@@ -24,6 +24,9 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
     private JsonObject? _scriptInfo;
     private int _nextId;
     private int _useStamp;
+    // Object ids from the most recent reads, so writes address the objects that were checked rather than positions.
+    private readonly Dictionary<int, string> _trackIds = [];
+    private readonly Dictionary<(int Track, int Slot), string> _clipIds = [];
     private static readonly TimeSpan IdleClose = TimeSpan.FromSeconds(2);
 
     private string SessionFile => _options.SessionFile
@@ -38,7 +41,7 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         var limitations = new List<string>
         {
             "Session View clips only. Notes that start before the clip start are not read.",
-            "Tracks and slots are addressed by position at write time; the engine re-reads the set immediately before each apply.",
+            "Writes address the track and clip objects that were just read, by Live object id. Duplication is guarded inside Live so an occupied target slot is never overwritten. A scene inserted or deleted in the instant before a write can still shift the target row; the result is then reported as failed or unknown, not applied.",
             "Each write is its own Undo step in Live; use restore_operation rather than Undo.",
             "The remote script accepts at most 8 clients; Taktverk releases its connection after two idle seconds.",
         };
@@ -95,10 +98,14 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         var clips = clipCommands.Count == 0 ? [] : await BatchAsync(true, ct, [.. clipCommands]);
         var clipByPosition = clipAt.Select((at, i) => (at, Clip: Result(clips[i]))).ToDictionary(x => x.at, x => x.Clip);
 
+        _trackIds.Clear();
+        _clipIds.Clear();
+        foreach (var (at, clip) in clipByPosition) _clipIds[at] = Id(clip);
         var trackStates = new List<TrackState>();
         for (var t = 0; t < tracks.Count; t++)
         {
             var track = tracks[t]!;
+            _trackIds[t] = Id(track);
             var kind = IsTrue(track["is_foldable"]) ? "group" : IsTrue(track["has_midi_input"]) ? "midi" : "audio";
             var slotStates = hasClip[t].Select((present, s) => new SlotState(!present ? null : new ClipSummary(
                 Id(clipByPosition[(t, s)]), Text(clipByPosition[(t, s)]["name"]), IsTrue(clipByPosition[(t, s)]["is_midi_clip"]),
@@ -127,6 +134,7 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
                 "signature_numerator", "signature_denominator", "is_midi_clip"]),
             Command("clip_get_notes", new JsonObject { ["track_index"] = trackIndex, ["clip_index"] = slotIndex }));
         var clip = Result(read[0]);
+        _clipIds[(trackIndex, slotIndex)] = Id(clip);
         var isMidi = IsTrue(clip["is_midi_clip"]);
         var notes = new List<Note>();
         if (isMidi)
@@ -140,15 +148,22 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
             new TimeSignature((int)Number(clip["signature_numerator"]), (int)Number(clip["signature_denominator"])), notes);
     }
 
-    public Task DuplicateClipAsync(int trackIndex, int fromSlot, int toSlot, CancellationToken ct = default) =>
-        SendAsync(Call(["live_set", "tracks", trackIndex, "clip_slots", fromSlot], "duplicate_clip_to",
-            new JsonObject { ["$ref"] = new JsonArray("live_set", "tracks", trackIndex, "clip_slots", toSlot) }), ct);
+    /// <summary>One batch, so it runs inside a single callback in Live with nothing able to interleave.
+    /// Live's own duplicate overwrites an occupied target, so the batch first creates and deletes an empty
+    /// clip there: Live refuses to create a clip in an occupied slot, which stops the batch before any harm.</summary>
+    public async Task DuplicateClipAsync(int trackIndex, int fromSlot, int toSlot, CancellationToken ct = default)
+    {
+        _clipIds.Remove((trackIndex, toSlot));
+        await BatchAsync(true, ct,
+            Call(SlotPath(trackIndex, toSlot), "create_clip", JsonValue.Create(4.0)),
+            Call(SlotPath(trackIndex, toSlot), "delete_clip"),
+            Call(SlotOfClipPath(trackIndex, fromSlot), "duplicate_clip_to", new JsonObject { ["$ref"] = SlotPath(trackIndex, toSlot) }));
+    }
 
     public Task AddNotesAsync(int trackIndex, int slotIndex, IReadOnlyList<Note> notes, CancellationToken ct = default) =>
         SendAsync(Command("clip_write_notes", new JsonObject
         {
-            ["track_index"] = trackIndex,
-            ["clip_index"] = slotIndex,
+            ["clip_path"] = ClipPath(trackIndex, slotIndex),
             ["mode"] = "add",
             ["notes"] = new JsonArray([.. notes.Select(n => (JsonNode)new JsonObject
             {
@@ -156,8 +171,26 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
             })]),
         }), ct);
 
-    public Task DeleteClipAsync(int trackIndex, int slotIndex, CancellationToken ct = default) =>
-        SendAsync(Call(["live_set", "tracks", trackIndex, "clip_slots", slotIndex], "delete_clip"), ct);
+    public async Task DeleteClipAsync(int trackIndex, int slotIndex, CancellationToken ct = default)
+    {
+        await SendAsync(Call(SlotOfClipPath(trackIndex, slotIndex), "delete_clip"), ct);
+        _clipIds.Remove((trackIndex, slotIndex));
+    }
+
+    // ── Paths: by object id when the object was just read, by position otherwise ──
+
+    private JsonArray SlotPath(int trackIndex, int slotIndex) => _trackIds.TryGetValue(trackIndex, out var id)
+        ? ["id", JsonNode.Parse(id), "clip_slots", slotIndex]
+        : ["live_set", "tracks", trackIndex, "clip_slots", slotIndex];
+
+    private JsonArray ClipPath(int trackIndex, int slotIndex) => _clipIds.TryGetValue((trackIndex, slotIndex), out var id)
+        ? ["id", JsonNode.Parse(id)]
+        : [.. SlotPath(trackIndex, slotIndex), "clip"];
+
+    /// <summary>The slot that holds the clip that was read, wherever that clip now sits.</summary>
+    private JsonArray SlotOfClipPath(int trackIndex, int slotIndex) => _clipIds.TryGetValue((trackIndex, slotIndex), out var id)
+        ? ["id", JsonNode.Parse(id), "canonical_parent"]
+        : SlotPath(trackIndex, slotIndex);
 
     // ── Command builders ─────────────────────────────────────────────────────
 
@@ -204,7 +237,7 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         if (stopOnError && (results.Count != commands.Length || results.Any(r => r?["status"]?.ToString() != "success")))
         {
             var failed = results.FirstOrDefault(r => r?["status"]?.ToString() != "success");
-            throw new IOException($"Bridge read failed: {failed?["message"]?.ToString() ?? "incomplete batch"}");
+            throw new IOException($"Bridge command failed: {failed?["message"]?.ToString() ?? "incomplete batch"}");
         }
         return results;
     }
