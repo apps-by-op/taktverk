@@ -23,6 +23,40 @@ public sealed class LiveFactAttribute : FactAttribute
 public sealed class LiveIntegrationTests(ITestOutputHelper output)
 {
     [LiveFact]
+    public async Task Live_read_only_map_and_device_parameters()
+    {
+        using var adapter = new AbletonMcpBridgeAdapter();
+        using var journal = new Journal(":memory:");
+        var engine = new TaktverkEngine(adapter, journal);
+        var clock = Stopwatch.StartNew();
+
+        var map = await engine.MapSetAsync();
+        output.WriteLine($"Map: {map.TrackCount} tracks, {map.Locators.Count} locators, {map.ProposedSections.Count} proposed sections, arrangement ends at bar {map.ArrangementEnd.Bar}");
+        static IEnumerable<DeviceView> Flatten(IEnumerable<DeviceView> devices) =>
+            devices.SelectMany(d => new[] { d }.Concat(Flatten((d.Chains ?? []).SelectMany(c => c.Devices))));
+        foreach (var t in map.Tracks)
+            output.WriteLine($"  {t.Position} '{t.Name}' ({t.Kind}){(t.GroupName is null ? "" : $" in '{t.GroupName}'")}: {t.ArrangementClipCount} arrangement clips, {Flatten(t.Devices).Count()} devices");
+
+        Assert.Equal("master", map.Tracks[^1].Kind);
+        Assert.Equal((await engine.InspectSetAsync()).SetRef, map.SetRef);
+        var devices = map.Tracks.SelectMany(t => Flatten(t.Devices)).ToList();
+        Assert.Equal(devices.Count, devices.Select(d => d.DeviceRef).Distinct().Count());
+
+        // Ids are stable between reads, and a device's parameters can be read by reference.
+        var again = await engine.MapSetAsync();
+        Assert.Equal(devices.Select(d => d.DeviceRef), again.Tracks.SelectMany(t => Flatten(t.Devices)).Select(d => d.DeviceRef));
+        if (devices.Count > 0)
+        {
+            var device = await engine.InspectDeviceAsync(map.SetRef, devices[0].DeviceRef, limit: 8);
+            output.WriteLine($"Device '{device.Name}' ({string.Join(" > ", device.Path)}): {device.ParameterCount} parameters; "
+                + string.Join(", ", device.Parameters.Select(p => $"{p.Name}={p.Display ?? p.Value.ToString()}")));
+            Assert.True(device.ParameterCount > 0);
+            Assert.All(device.Parameters, p => Assert.InRange(p.Value, p.Min, p.Max));
+        }
+        output.WriteLine($"Elapsed: {clock.ElapsedMilliseconds} ms");
+    }
+
+    [LiveFact]
     public async Task Live_read_only_inventory()
     {
         using var adapter = new AbletonMcpBridgeAdapter();

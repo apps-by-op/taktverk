@@ -35,6 +35,26 @@ public sealed class TaktverkTools(TaktverkEngine engine)
         CancellationToken ct = default) =>
         Run(() => engine.InspectClipAsync(setRef, clipRef, includeNotes, noteLimit, ct));
 
+    [McpServerTool(Name = "map_set", ReadOnly = true, Idempotent = true, UseStructuredContent = true)]
+    [Description("A map of the open set beyond Session clips: the producer's locators, sections proposed from where Arrangement clips start and end (marked as derived), and per track its group, Arrangement clips and device chain including racks. Tracks are followed by return tracks and the master. Never writes.")]
+    public Task<ToolResult<MapSetResponse>> MapSet(
+        [Description("nextCursor from the previous page of tracks.")] string? cursor = null,
+        [Description("Tracks per page, 1–100. Default 20.")] int? limit = null,
+        [Description("Include device chains. Default true; set false for a smaller answer.")] bool includeDevices = true,
+        CancellationToken ct = default) =>
+        Run(() => engine.MapSetAsync(cursor, limit, includeDevices, ct));
+
+    [McpServerTool(Name = "inspect_device", ReadOnly = true, Idempotent = true, UseStructuredContent = true)]
+    [Description("Read the parameters of one device by deviceRef from map_set: parameterRef, name, value, range, whether it is stepped or disabled, automation state and the value as Live displays it. Use query to filter by name. Never writes.")]
+    public Task<ToolResult<InspectDeviceResponse>> InspectDevice(
+        [Description("setRef from map_set.")] string setRef,
+        [Description("deviceRef from map_set.")] string deviceRef,
+        [Description("Only parameters whose name contains this text, e.g. 'freq'.")] string? query = null,
+        [Description("nextCursor from the previous page.")] string? cursor = null,
+        [Description("Parameters per page, 1–128. Default 32.")] int? limit = null,
+        CancellationToken ct = default) =>
+        Run(() => engine.InspectDeviceAsync(setRef, deviceRef, query, cursor, limit, ct));
+
     [McpServerTool(Name = "preview_variation", ReadOnly = true, Idempotent = true, UseStructuredContent = true)]
     [Description("Plan a variation without touching Live: a copy of a four-bar 4/4 MIDI clip in an empty slot on the same track, with a few soft notes added on a pitch the clip already uses. Returns a planId, the preconditions, the note diff and the steps. Show the diff to the user before apply_plan.")]
     public Task<ToolResult<PreviewResponse>> PreviewVariation(
@@ -68,7 +88,7 @@ public sealed class TaktverkTools(TaktverkEngine engine)
         CancellationToken ct = default) =>
         Run(() => engine.RestoreOperationAsync(requestId, ct));
 
-    private static async Task<ToolResult<T>> Run<T>(Func<Task<T>> action)
+    internal static async Task<ToolResult<T>> Run<T>(Func<Task<T>> action)
     {
         try
         {

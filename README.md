@@ -1,10 +1,10 @@
 # Taktverk
 
-A local production assistant for Ableton Live. Taktverk is an MCP server that lets an AI client read a Live set, preview a musical change as a note diff, apply it as a **separate variation** next to the original, verify the result and take it back.
+A local production assistant for Ableton Live. Taktverk is an MCP server that lets an AI client read a Live set, preview a musical change as a note diff, apply it as a **separate variation** next to the original, verify the result and take it back. It also measures exported audio: where kick and sub overlap, and what changed between two exports.
 
 It is deliberately small: a few tools that give correct answers about a real set, instead of a large tool library.
 
-> **Status: v0.1 pre-release.** The engine, the MCP server and the synthetic fixture adapter are covered by the test suite. The Ableton Live adapter has passed the basic read, apply and restore flow against one Live installation, see [Verified combinations](#verified-combinations).
+> **Status: v0.1 pre-release.** The engine, the MCP server, the synthetic fixture adapter and the audio analysis are covered by the test suite. The Ableton Live adapter has passed the basic read, apply and restore flow against one Live installation, see [Verified combinations](#verified-combinations).
 
 ## What v0.1 does
 
@@ -15,7 +15,19 @@ It is deliberately small: a few tools that give correct answers about a real set
 - A repeated `requestId` never writes twice, also after a server restart. After a timeout the outcome is reconciled against the set, never retried blindly.
 - `restore_operation` deletes the created clip only while it still matches the receipt (notes, timing and name). If you have edited those, it is left alone. Changes to colour, envelopes or launch settings are not detected.
 
-Not in v0.1: Arrangement View, audio analysis, other time signatures, other recipes, hardware.
+Audio analysis works on WAV files you export, without Live:
+
+- `analyze_audio`: sample peak, true peak, RMS, integrated loudness, stereo correlation and level in seven frequency bands, for the whole passage and per time window.
+- `analyze_low_end`: given a kick stem, a sub stem and optionally the mix of the same passage, the time intervals where both stems have energy in the same low band, whether they reinforce or cancel, how the mix differs from their sum, and how the low end develops after each kick.
+- `compare_audio`: an A/B of two exports of the same passage, with the change per band and window, the residual, and the gain that level-matches them for listening.
+- Length and timing are checked first and deviations are reported, never corrected. Every result states its units, bands, windows and method. An overlap is reported as a measurement; whether it is a problem is yours to judge by listening.
+
+A read-only map of the set goes beyond Session clips:
+
+- `map_set`: the producer's locators, sections proposed from where Arrangement clips start and end (kept apart and marked as derived), and per track its group, Arrangement clips and device chain including racks. Return tracks and the master are included.
+- `inspect_device`: the parameters of one device with a reference, value, range, automation state and the value as Live displays it. Two devices with the same name have different references.
+
+Not in v0.1: changing Arrangement clips or device parameters, indexing preset and sample folders, capturing audio from Live, other time signatures, other recipes, hardware.
 
 ## Requirements
 
@@ -44,9 +56,9 @@ npx @modelcontextprotocol/inspector dotnet dist/taktverk/Taktverk.Server.dll \
   --adapter fixture --fixture fixtures/acceptance-perc.json --journal .taktverk/fixture-journal.db
 ```
 
-Then call `inspect_set`, `preview_variation`, `apply_plan` and `inspect_clip`. With `--fixture-state` the changed set survives a restart; delete that file to start over.
+Then call `inspect_set`, `preview_variation`, `apply_plan` and `inspect_clip`. The audio tools take the absolute path of any local WAV file and work in either adapter mode. With `--fixture-state` the changed set survives a restart; delete that file to start over.
 
-Fixtures: `acceptance-perc.json` (145 BPM, two tracks with a clip named "Perc"), `piano-verse.json` (82 BPM melodic clip), `waltz-no-duplicate.json` (3/4 with duplication switched off, to show how limits are reported).
+Fixtures: `acceptance-perc.json` (145 BPM, two tracks with a clip named "Perc"), `piano-verse.json` (82 BPM melodic clip), `waltz-no-duplicate.json` (3/4 with duplication switched off, to show how limits are reported), `arrangement-map.json` (locators, a group, Arrangement clips and a rack with parameters, for `map_set` and `inspect_device`).
 
 ## Using it with Ableton Live
 
@@ -58,6 +70,8 @@ Fixtures: `acceptance-perc.json` (145 BPM, two tracks with a clip named "Perc"),
 Taktverk can run beside the AbletonMCP project's own MCP server. The remote script accepts at most 8 clients, so Taktverk releases its connection after two idle seconds. If connections are refused, close stale `mcp-server-ableton-live` processes or restart Live.
 
 To listen: the original and the variation are on the same track, so launching one clip stops the other.
+
+To check the low end, export the passage as described in [`docs/audio-export.md`](docs/audio-export.md) and ask, for example: *"Where do kick and sub overlap in these eight bars at 145 BPM?"* with the three file paths.
 
 ### Options
 
@@ -84,8 +98,13 @@ Every tool returns `{ "result": … }` or `{ "error": { "code", "message", "deta
 | `apply_plan` | `planId`, `requestId` | `applied` / `conflict` / `partial` / `unknown` / `failed`, step status, created reference |
 | `get_operation` | `requestId` | recorded status reconciled against the set, whether restore is available |
 | `restore_operation` | `requestId` | `restored`, or a `conflict` error if the created clip was edited |
+| `map_set` | `cursor`, `limit`, `includeDevices` | `setRef`, locators, proposed sections, a page of tracks with group, Arrangement clips and device chain, `nextCursor` |
+| `inspect_device` | `setRef`, `deviceRef`, `query`, `cursor`, `limit` | device identity and path, a page of parameters with `parameterRef`, value, range, automation and display value |
+| `analyze_audio` | `path`, `tempo`, `beatsPerBar`, `windowSeconds`, `startSeconds`, `durationSeconds`, `maxWindows` | file facts, method, overall levels, loudness, correlation, band levels, a list of windows |
+| `analyze_low_end` | `kickPath`, `subPath`, `mixPath`, `tempo`, `beatsPerBar`, `thresholdDbfs`, `maxIntervals` | alignment report, kick onsets, overlap intervals per low band, interaction, mix versus sum, levels after onset |
+| `compare_audio` | `beforePath`, `afterPath`, `tempo`, `beatsPerBar`, `windowSeconds`, `maxWindows` | alignment report, change in peak, RMS, loudness, correlation and each band, per-window changes, residual, listening gain, uncertainty |
 
-Conventions: positions and lengths are quarter-note beats from the clip start; bar and beat are 1-based; pitch is MIDI 0–127 with C4 = 60 (Live's piano roll labels the same key C3); velocity is 1–127. A `setRef` and everything issued under it is valid for one opening of a set.
+Conventions: positions and lengths are quarter-note beats from the clip start; bar and beat are 1-based; pitch is MIDI 0–127 with C4 = 60 (Live's piano roll labels the same key C3); velocity is 1–127. A `setRef` and everything issued under it is valid for one opening of a set. Arrangement positions are beats from the start of the timeline; their bar and seconds assume the set's current tempo and time signature throughout. Audio levels are dBFS (a full-scale sine reads -3.01 dBFS RMS, -120 means silence), times are seconds from the start of the file, and bar and beat assume the file starts on bar 1 beat 1 at the tempo you give. Audio files are WAV, PCM 8/16/24/32 bit or float 32/64 bit, at most 300 s per call; results name files without their folder.
 
 Error codes: `adapter_unavailable`, `invalid_argument`, `invalid_reference`, `stale_reference`, `ambiguous_reference`, `set_changed`, `unsupported`, `invalid_recipe`, `target_occupied`, `plan_not_found`, `request_id_reused`, `operation_not_found`, `conflict`, `internal_error`.
 
@@ -96,8 +115,9 @@ The same operations are available as a typed C# library (`Taktverk.Core.Taktverk
 | Adapter | Environment | Result |
 |---|---|---|
 | `fixture` | .NET 10.0.102, macOS 27.2 (arm64), MCP C# SDK 2.4.0, protocol revisions 2026-07-28 and 2025-06-18 | Test suite passes, including the full flow over stdio |
+| audio tools | Same environment, synthetic signals | Known sine level, band placement, silence, mono, opposite polarity, deliberate offset, inter-sample peak, loudness references (1 kHz sine at -23 dBFS stereo and 0 dBFS mono) and a synthetic kick/sub conflict found in the right band and bars. Not yet run on exports from a real project, and loudness is not checked against the EBU compliance files |
 | `ableton-mcp` | Protocol fake modelled on AbletonMCP remote script 2.1.0 | Protocol test passes |
-| `ableton-mcp` | Ableton Live 12.4.16 Suite, remote script 2.1.0, macOS 27.2 | Read, preview, apply, repeated request, stale-plan conflict, overwrite guard and restore pass on the test set (2026-12-03). Injected-fault cases are verified on the fixture only |
+| `ableton-mcp` | Ableton Live 12.4.16 Suite, remote script 2.1.0, macOS 27.2 | Read, preview, apply, repeated request, stale-plan conflict, overwrite guard and restore pass on the test set (2026-12-03). Injected-fault cases are verified on the fixture only. `map_set` and `inspect_device` read that set correctly (nested racks, return tracks, master, parameter display values); locators and group tracks are covered by the fixture only, because the test set has none |
 
 How the Live adapter writes: it addresses the track and clip objects it has just read by Live object id, and runs the duplicate as one batch inside Live that first proves the target slot is empty, so an occupied slot is never overwritten. Remaining limit: a scene inserted or deleted in the instant between the last read and the write can shift the target row; the copy then lands in another empty slot and the operation is reported as failed or unknown rather than applied.
 

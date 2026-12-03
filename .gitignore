@@ -444,3 +444,8 @@ artist-profile.json
 # Private planning material and work log
 taktverk-plan/
 STATUS.md
+
+# Audio exports
+*.wav
+*.aif
+*.aiff

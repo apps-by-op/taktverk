@@ -33,7 +33,7 @@ public sealed class McpStdioTests(ITestOutputHelper output)
 
             var tools = await client.ListToolsAsync();
             Assert.Equal(
-                ["apply_plan", "get_capabilities", "get_operation", "inspect_clip", "inspect_set", "preview_variation", "restore_operation"],
+                ["analyze_audio", "analyze_low_end", "apply_plan", "compare_audio", "get_capabilities", "get_operation", "inspect_clip", "inspect_device", "inspect_set", "map_set", "preview_variation", "restore_operation"],
                 tools.Select(t => t.Name).Order());
             Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Description)));
 
@@ -71,6 +71,19 @@ public sealed class McpStdioTests(ITestOutputHelper output)
             // Errors are structured, not exceptions.
             var error = await CallRawAsync(client, "inspect_clip", new() { ["setRef"] = setRef, ["clipRef"] = "clip:nope" });
             Assert.Equal("stale_reference", error.GetProperty("error").GetProperty("code").GetString());
+
+            // The map shares references with inspect_set.
+            var map = await CallAsync(client, "map_set");
+            Assert.Equal(setRef, map.GetProperty("setRef").GetString());
+            Assert.Equal(2, map.GetProperty("trackCount").GetInt32());
+
+            // The audio tools work on local files, without the adapter.
+            var wav = Path.Combine(work.FullName, "tone.wav");
+            Taktverk.Core.Audio.WavFile.Write(wav, 48000, [AudioTests.Sine(1000, 0.5, 1.0)]);
+            var audio = await CallAsync(client, "analyze_audio", new() { ["path"] = wav });
+            Assert.Equal(-9.03, audio.GetProperty("overall").GetProperty("rmsDbfs").GetDouble(), 1);
+            var missing = await CallRawAsync(client, "analyze_audio", new() { ["path"] = Path.Combine(work.FullName, "missing.wav") });
+            Assert.Equal("invalid_argument", missing.GetProperty("error").GetProperty("code").GetString());
         }
         finally { work.Delete(true); }
     }

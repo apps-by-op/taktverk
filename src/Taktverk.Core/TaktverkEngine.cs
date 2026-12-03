@@ -5,7 +5,7 @@ namespace Taktverk.Core;
 
 /// <summary>The production engine: a read model, one validated recipe and a journaled apply.
 /// The MCP tools are thin wrappers over these methods, so code can compose them directly.</summary>
-public sealed class TaktverkEngine(ILiveAdapter adapter, Journal journal)
+public sealed partial class TaktverkEngine(ILiveAdapter adapter, Journal journal)
 {
     public const string ServerVersion = "0.1.0";
     private const string StepDuplicate = "duplicate_clip";
@@ -22,7 +22,8 @@ public sealed class TaktverkEngine(ILiveAdapter adapter, Journal journal)
         var info = await adapter.DescribeAsync(ct);
         return new CapabilitiesResponse(
             "taktverk", ServerVersion, info,
-            ["get_capabilities", "inspect_set", "inspect_clip", "preview_variation", "apply_plan", "get_operation", "restore_operation"],
+            ["get_capabilities", "inspect_set", "inspect_clip", "preview_variation", "apply_plan", "get_operation", "restore_operation",
+             "analyze_audio", "analyze_low_end", "compare_audio", "map_set", "inspect_device"],
             [new RecipeInfo(GhostNotesRecipe.Name, GhostNotesRecipe.Version,
                 "Duplicate a four-bar 4/4 Session MIDI clip to an empty slot on the same track and add a few soft notes on a pitch the clip already uses.",
                 [Capability.ReadSet, Capability.ReadNotes, Capability.DuplicateClip, Capability.WriteNotes])],
@@ -32,6 +33,8 @@ public sealed class TaktverkEngine(ILiveAdapter adapter, Journal journal)
                 "Velocity is Live's 1–127 scale.",
                 "References (setRef, trackRef, clipRef, slotRef) are valid for one opening of a set. Reopening the set invalidates them and any plan built on them.",
                 "preview_variation never writes to Live. Only apply_plan and restore_operation write.",
+                "map_set and inspect_device are read-only. Arrangement positions are beats from the start of the timeline, with bar and seconds computed from the set's current tempo and time signature.",
+                "analyze_audio, analyze_low_end and compare_audio read local WAV files only. They work without Live and never write.",
             ]);
     }
 

@@ -7,8 +7,10 @@ public static class Capability
     public const string DuplicateClip = "duplicate_clip";
     public const string WriteNotes = "write_notes";
     public const string DeleteClip = "delete_clip";
+    public const string ReadArrangement = "read_arrangement";
+    public const string ReadDevices = "read_devices";
 
-    public static readonly IReadOnlyList<string> All = [ReadSet, ReadNotes, DuplicateClip, WriteNotes, DeleteClip];
+    public static readonly IReadOnlyList<string> All = [ReadSet, ReadNotes, DuplicateClip, WriteNotes, DeleteClip, ReadArrangement, ReadDevices];
 }
 
 /// <summary>What an adapter is and what it can actually do. Verification says how far it has been
@@ -41,7 +43,11 @@ public interface ILiveAdapter
 /// <summary>Opaque references handed to clients. They embed ids, never names or bare indices.</summary>
 public static class Refs
 {
-    public static string Set(SetState set) => "set:" + Fingerprint.Hash(set.InstanceId, 16);
+    public static string Set(SetState set) => SetOf(set.InstanceId);
+    public static string SetOf(string instanceId) => "set:" + Fingerprint.Hash(instanceId, 16);
+    public static string Device(string deviceId) => "dev:" + deviceId;
+    public static string Parameter(string parameterId) => "par:" + parameterId;
+    public static string DeviceId(string deviceRef) => Strip(deviceRef, "dev:");
     public static string Track(string trackId) => "trk:" + trackId;
     public static string Clip(string clipId) => "clip:" + clipId;
     public static string Slot(string trackId, string sceneId) => $"slot:{trackId}/{sceneId}";
@@ -105,7 +111,7 @@ public static class Refs
     {
         if (string.IsNullOrWhiteSpace(reference) || !reference.StartsWith(prefix, StringComparison.Ordinal) || reference.Length == prefix.Length)
             throw new TaktverkException(ErrorCodes.InvalidReference,
-                $"'{reference}' is not a valid reference; expected one starting with '{prefix}' as returned by inspect_set.");
+                $"'{reference}' is not a valid reference; expected one starting with '{prefix}' as returned by inspect_set or map_set.");
         return reference[prefix.Length..];
     }
 }

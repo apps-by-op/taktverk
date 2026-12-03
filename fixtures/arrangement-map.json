@@ -1,0 +1,65 @@
+{
+  "name": "arrangement-map",
+  "tempo": 120,
+  "signature": [4, 4],
+  "scenes": [{ "id": "scene1", "name": "" }],
+  "locators": [
+    { "id": "locBreak", "name": "Break", "time": 32 },
+    { "id": "locIntro", "name": "Intro", "time": 0 },
+    { "id": "locDrop", "name": "Drop", "time": 16 }
+  ],
+  "tracks": [
+    { "id": "grpDrums", "name": "Drums", "kind": "group" },
+    {
+      "id": "trkKick", "name": "Kick", "kind": "midi", "group": "grpDrums",
+      "devices": ["Drum Rack"],
+      "arrangement": [
+        { "id": "arrKick1", "name": "Kick A", "start": 0, "end": 32 },
+        { "id": "arrKick2", "name": "Kick A", "start": 48, "end": 64 }
+      ]
+    },
+    {
+      "id": "trkHats", "name": "Hats", "kind": "midi", "group": "grpDrums",
+      "arrangement": [
+        { "id": "arrHats1", "name": "Hats", "start": 16, "end": 32 },
+        { "id": "arrHatsMuted", "name": "Hats idea", "start": 32, "end": 48, "muted": true },
+        { "id": "arrHats2", "name": "Hats", "start": 48, "end": 64 }
+      ]
+    },
+    {
+      "id": "trkBass", "name": "Bass", "kind": "midi",
+      "arrangement": [{ "id": "arrBass1", "name": "Bass line", "start": 16, "end": 64 }],
+      "deviceChain": [
+        {
+          "id": "devRack", "name": "Bass Rack", "className": "InstrumentGroupDevice", "type": "instrument",
+          "chains": [
+            {
+              "id": "chainSub", "name": "Sub",
+              "devices": [
+                { "id": "devOperator", "name": "Operator", "className": "Operator", "type": "instrument" },
+                {
+                  "id": "devEqSub", "name": "EQ Eight", "className": "Eq8",
+                  "parameters": [
+                    { "id": "parOn", "name": "Device On", "value": 1, "min": 0, "max": 1, "isQuantized": true, "display": "On" },
+                    { "id": "parFreq", "name": "1 Frequency A", "value": 0.2, "min": 0, "max": 1, "automation": "active", "display": "80.0 Hz" },
+                    { "id": "parGain", "name": "1 Gain A", "value": -3, "min": -15, "max": 15, "display": "-3.00 dB" },
+                    { "id": "parMacro", "name": "Warmth", "originalName": "Macro 1", "value": 64, "min": 0, "max": 127, "isEnabled": false, "display": "64" }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "chainTop", "name": "Top",
+              "devices": [{ "id": "devEqTop", "name": "EQ Eight", "className": "Eq8" }]
+            }
+          ]
+        },
+        { "id": "devComp", "name": "Compressor", "className": "Compressor2" }
+      ]
+    }
+  ],
+  "returns": [
+    { "id": "retReverb", "name": "A-Reverb", "deviceChain": [{ "id": "devReverb", "name": "Reverb", "className": "Reverb" }] }
+  ],
+  "master": { "id": "trkMain", "name": "Main" }
+}

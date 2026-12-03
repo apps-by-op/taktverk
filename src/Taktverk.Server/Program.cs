@@ -51,7 +51,8 @@ builder.Services.AddSingleton<TaktverkEngine>();
 builder.Services
     .AddMcpServer(options => options.ServerInfo = new Implementation { Name = "taktverk", Version = TaktverkEngine.ServerVersion })
     .WithStdioServerTransport()
-    .WithTools<TaktverkTools>();
+    .WithTools<TaktverkTools>()
+    .WithTools<AudioTools>();
 
 await builder.Build().RunAsync();
 return 0;

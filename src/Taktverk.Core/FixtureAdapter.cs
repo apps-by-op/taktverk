@@ -12,6 +12,58 @@ public sealed class FixtureFile
     public List<FixtureScene> Scenes { get; set; } = [];
     public List<FixtureTrack> Tracks { get; set; } = [];
     public List<string> DisabledCapabilities { get; set; } = [];
+    public List<FixtureLocator> Locators { get; set; } = [];
+    public List<FixtureTrack> Returns { get; set; } = [];
+    public FixtureTrack? Master { get; set; }
+}
+
+public sealed class FixtureLocator
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public double Time { get; set; }
+}
+
+public sealed class FixtureArrangementClip
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public bool IsMidi { get; set; } = true;
+    public double Start { get; set; }
+    public double End { get; set; }
+    public bool Muted { get; set; }
+}
+
+public sealed class FixtureDevice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string ClassName { get; set; } = "";
+    public string Type { get; set; } = "audio_effect";
+    public bool IsActive { get; set; } = true;
+    public List<FixtureChain> Chains { get; set; } = [];
+    public List<FixtureParameter> Parameters { get; set; } = [];
+}
+
+public sealed class FixtureChain
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public List<FixtureDevice> Devices { get; set; } = [];
+}
+
+public sealed class FixtureParameter
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? OriginalName { get; set; }
+    public double Value { get; set; }
+    public double Min { get; set; }
+    public double Max { get; set; } = 1;
+    public bool IsQuantized { get; set; }
+    public bool IsEnabled { get; set; } = true;
+    public string Automation { get; set; } = "none";
+    public string? Display { get; set; }
 }
 
 public sealed class FixtureScene
@@ -25,7 +77,12 @@ public sealed class FixtureTrack
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Kind { get; set; } = "midi";
+    /// <summary>Device names. Leave empty when deviceChain describes the devices in full.</summary>
     public List<string> Devices { get; set; } = [];
+    public List<FixtureDevice> DeviceChain { get; set; } = [];
+    /// <summary>Id of the group track this track sits in.</summary>
+    public string? Group { get; set; }
+    public List<FixtureArrangementClip> Arrangement { get; set; } = [];
     /// <summary>One entry per scene; null is an empty slot.</summary>
     public List<FixtureClip?> Slots { get; set; } = [];
 }
@@ -45,7 +102,7 @@ public sealed class FixtureClip
 
 /// <summary>A synthetic in-memory Live set. It is the adapter used in CI and by anyone without Live,
 /// and it can inject faults so interrupted writes are testable.</summary>
-public sealed class FixtureAdapter : ILiveAdapter
+public sealed class FixtureAdapter : ILiveAdapter, ISetMapAdapter
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly Lock _gate = new();
@@ -114,8 +171,61 @@ public sealed class FixtureAdapter : ILiveAdapter
             return Task.FromResult(new SetState(
                 _state.InstanceId!, _state.Name, _state.Tempo, new TimeSignature(_state.Signature[0], _state.Signature[1]),
                 [.. _state.Scenes.Select(s => new SceneState(s.Id, s.Name))],
-                [.. _state.Tracks.Select(t => new TrackState(t.Id, t.Name, t.Kind, [.. t.Devices],
+                [.. _state.Tracks.Select(t => new TrackState(t.Id, t.Name, t.Kind, [.. DeviceNames(t)],
                     [.. t.Slots.Select(c => new SlotState(c is null ? null : new ClipSummary(c.Id, c.Name, c.IsMidi, c.Length)))]))]));
+        }
+    }
+
+    private static IEnumerable<string> DeviceNames(FixtureTrack track) =>
+        track.DeviceChain.Count > 0 ? track.DeviceChain.Select(d => d.Name) : track.Devices;
+
+    // ── ISetMapAdapter ───────────────────────────────────────────────────────
+
+    private IEnumerable<FixtureTrack> MapTracks() =>
+        _state.Tracks.Concat(_state.Returns).Concat(_state.Master is null ? [] : [_state.Master]);
+
+    private static List<FixtureDevice> Devices(FixtureTrack track) => track.DeviceChain.Count > 0
+        ? track.DeviceChain
+        : [.. track.Devices.Select((name, i) => new FixtureDevice { Id = $"{track.Id}-device{i + 1}", Name = name, Type = "unknown" })];
+
+    private static DeviceState ToState(FixtureDevice device) => new(device.Id, device.Name, device.ClassName, device.Type, device.IsActive,
+        [.. device.Chains.Select(c => new ChainState(c.Id, c.Name, [.. c.Devices.Select(ToState)]))]);
+
+    public Task<SetMapState> ReadMapAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            BeforeRead?.Invoke();
+            ReadCount++;
+            MapTrackState Track(FixtureTrack t, string kind) => new(t.Id, t.Name, kind, t.Group,
+                [.. t.Arrangement.Select(c => new ArrangementClipState(c.Id, c.Name, c.IsMidi, c.Start, c.End, c.Muted))],
+                [.. Devices(t).Select(ToState)]);
+            List<MapTrackState> tracks = [.. _state.Tracks.Select(t => Track(t, t.Kind)), .. _state.Returns.Select(t => Track(t, "return"))];
+            if (_state.Master is { } master) tracks.Add(Track(master, "master"));
+            var end = tracks.SelectMany(t => t.ArrangementClips).Select(c => c.End).DefaultIfEmpty(0).Max();
+            return Task.FromResult(new SetMapState(_state.InstanceId!, _state.Name, _state.Tempo,
+                new TimeSignature(_state.Signature[0], _state.Signature[1]), end,
+                [.. _state.Locators.Select(l => new LocatorState(l.Id, l.Name, l.Time))], tracks));
+        }
+    }
+
+    public Task<IReadOnlyList<ParameterState>> ReadParametersAsync(DeviceLocation device, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            BeforeRead?.Invoke();
+            ReadCount++;
+            var devices = Devices(MapTracks().ElementAt(device.TrackIndex));
+            FixtureDevice? found = null;
+            for (var i = 0; i < device.Steps.Count; i += 2)
+            {
+                found = devices[device.Steps[i]];
+                if (i + 1 < device.Steps.Count) devices = found.Chains[device.Steps[i + 1]].Devices;
+            }
+            if (found is null || found.Id != device.DeviceId)
+                throw new TaktverkException(ErrorCodes.StaleReference, "The device moved while it was being read. Call map_set again.");
+            return Task.FromResult<IReadOnlyList<ParameterState>>([.. found.Parameters.Select(p => new ParameterState(
+                p.Id, p.Name, p.OriginalName ?? p.Name, p.Value, p.Min, p.Max, p.IsQuantized, p.IsEnabled, p.Automation, p.Display))]);
         }
     }
 

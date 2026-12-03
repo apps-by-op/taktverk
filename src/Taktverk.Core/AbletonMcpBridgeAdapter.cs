@@ -11,7 +11,7 @@ public sealed record BridgeOptions(string? SessionFile = null, string Host = "12
 /// over its local TCP protocol: newline-terminated JSON with a per-launch session token.
 /// The script accepts several clients, so this runs beside the bridge's own MCP server.
 /// Nothing of the bridge is redistributed; all of its command names stay inside this class.</summary>
-public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILiveAdapter, IDisposable
+public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILiveAdapter, ISetMapAdapter, IDisposable
 {
     public const string TestedScriptVersion = "2.1.0";
 
@@ -40,7 +40,8 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         var versions = new Dictionary<string, string> { ["testedRemoteScript"] = TestedScriptVersion };
         var limitations = new List<string>
         {
-            "Session View clips only. Notes that start before the clip start are not read.",
+            "Clips can be changed in Session View only. Notes that start before the clip start are not read.",
+            "The set map reads racks four levels deep, at most 16 chains per rack and about 300 devices in all; what is left out is counted in chainsOmitted. Tempo automation and time-signature changes on the timeline are not read.",
             "Writes address the track and clip objects that were just read, by Live object id. Duplication is guarded inside Live so an occupied target slot is never overwritten. A scene inserted or deleted in the instant before a write can still shift the target row; the result is then reported as failed or unknown, not applied.",
             "Each write is its own Undo step in Live; use restore_operation rather than Undo.",
             "The remote script accepts at most 8 clients; Taktverk releases its connection after two idle seconds.",
@@ -146,6 +147,126 @@ public sealed class AbletonMcpBridgeAdapter(BridgeOptions? options = null) : ILi
         return new ClipState(Id(clip), Text(clip["name"]), isMidi, Number(clip["length"]), Number(clip["loop_start"]), Number(clip["loop_end"]),
             Number(clip["start_marker"]), Number(clip["end_marker"]), IsTrue(clip["looping"]),
             new TimeSignature((int)Number(clip["signature_numerator"]), (int)Number(clip["signature_denominator"])), notes);
+    }
+
+    // ── ISetMapAdapter ───────────────────────────────────────────────────────
+
+    private const int MaxRackDepth = 4;
+    private const int MaxChainsPerRack = 16;
+    private const int MaxMappedDevices = 300;
+    private const int MaxDisplayLookups = 256;
+    private static readonly string[] DeviceProperties = ["name", "class_name", "type", "is_active", "can_have_chains"];
+
+    private sealed class DeviceNode(JsonNode json)
+    {
+        public JsonNode Json { get; } = json;
+        public List<(string Id, string Name, List<DeviceNode> Devices)> Chains { get; } = [];
+        public int ChainsOmitted { get; set; }
+
+        public DeviceState ToState() => new(Id(Json), Text(Json["name"]), Text(Json["class_name"]), Text(Json["type"]?["$enum"]),
+            IsTrue(Json["is_active"]), [.. Chains.Select(c => new ChainState(c.Id, c.Name, [.. c.Devices.Select(d => d.ToState())]))], ChainsOmitted);
+    }
+
+    private static JsonArray Items(JsonNode? step, bool tolerant) =>
+        tolerant && step?["status"]?.ToString() != "success" ? [] : Items(step);
+
+    public async Task<SetMapState> ReadMapAsync(CancellationToken ct = default)
+    {
+        var head = await BatchAsync(true, ct,
+            Get(["live_set"], ["tempo", "signature_numerator", "signature_denominator", "name", "song_length"]),
+            Get(["live_set", "cue_points"], ["name", "time"]),
+            Get(["live_set", "tracks"], ["name", "has_midi_input", "is_foldable", "group_track"]),
+            Get(["live_set", "return_tracks"], ["name"]),
+            Get(["live_set", "master_track"], ["name"]));
+        var song = Result(head[0]);
+
+        var entries = new List<(JsonNode Json, string Kind, JsonArray Path)>();
+        var regular = Items(head[2]);
+        for (var t = 0; t < regular.Count; t++)
+            entries.Add((regular[t]!, IsTrue(regular[t]!["is_foldable"]) ? "group" : IsTrue(regular[t]!["has_midi_input"]) ? "midi" : "audio",
+                ["live_set", "tracks", t]));
+        var returns = Items(head[3]);
+        for (var t = 0; t < returns.Count; t++) entries.Add((returns[t]!, "return", ["live_set", "return_tracks", t]));
+        entries.Add((Result(head[4]), "master", ["live_set", "master_track"]));
+
+        // Group, return and master tracks have no Arrangement clips, so those steps may fail without failing the map.
+        var detail = entries.Count == 0 ? [] : await BatchAsync(false, ct, [.. entries.SelectMany(e => new[]
+        {
+            Get([.. e.Path.Select(n => n!.DeepClone()), "devices"], DeviceProperties),
+            Get([.. e.Path.Select(n => n!.DeepClone()), "arrangement_clips"], ["name", "start_time", "end_time", "is_midi_clip", "muted"]),
+        })]);
+
+        var roots = new List<List<DeviceNode>>();
+        var level = new List<DeviceNode>();
+        for (var e = 0; e < entries.Count; e++)
+        {
+            var devices = Items(detail[e * 2], tolerant: true).Select(d => new DeviceNode(d!)).ToList();
+            roots.Add(devices);
+            level.AddRange(devices);
+        }
+        var mapped = level.Count;
+        for (var depth = 0; depth < MaxRackDepth && level.Count > 0; depth++)
+        {
+            var racks = level.Where(d => IsTrue(d.Json["can_have_chains"])).ToList();
+            if (racks.Count == 0) break;
+            var chainLists = await BatchAsync(false, ct, [.. racks.Select(r => Get(["id", JsonNode.Parse(Id(r.Json)), "chains"], ["name"]))]);
+            var wanted = new List<(DeviceNode Rack, JsonNode Chain)>();
+            for (var r = 0; r < racks.Count; r++)
+            {
+                var chains = Items(chainLists[r], tolerant: true);
+                var total = chainLists[r]?["result"]?["length"] is JsonValue length && length.TryGetValue<int>(out var n) ? n : chains.Count;
+                var take = Math.Min(chains.Count, MaxChainsPerRack);
+                racks[r].ChainsOmitted = total - take;
+                foreach (var chain in chains.Take(take)) wanted.Add((racks[r], chain!));
+            }
+            level = [];
+            if (wanted.Count == 0) break;
+            var chainDevices = await BatchAsync(false, ct, [.. wanted.Select(w => Get(["id", JsonNode.Parse(Id(w.Chain)), "devices"], DeviceProperties))]);
+            for (var w = 0; w < wanted.Count; w++)
+            {
+                var devices = Items(chainDevices[w], tolerant: true).Select(d => new DeviceNode(d!)).ToList();
+                if (mapped + devices.Count > MaxMappedDevices)
+                {
+                    wanted[w].Rack.ChainsOmitted++;
+                    continue;
+                }
+                mapped += devices.Count;
+                wanted[w].Rack.Chains.Add((Id(wanted[w].Chain), Text(wanted[w].Chain["name"]), devices));
+                level.AddRange(devices);
+            }
+        }
+        // Racks below the depth limit are listed without their chains.
+        foreach (var rack in level.Where(d => IsTrue(d.Json["can_have_chains"]))) rack.ChainsOmitted = Math.Max(rack.ChainsOmitted, 1);
+
+        var tracks = entries.Select((e, i) => new MapTrackState(Id(e.Json), Text(e.Json["name"]), e.Kind,
+            e.Json["group_track"] is JsonObject group ? Id(group) : null,
+            [.. Items(detail[i * 2 + 1], tolerant: true).Select(c => new ArrangementClipState(Id(c!), Text(c!["name"]), IsTrue(c["is_midi_clip"]),
+                Number(c["start_time"]), Number(c["end_time"]), IsTrue(c["muted"])))],
+            [.. roots[i].Select(d => d.ToState())])).ToList();
+
+        var name = Text(song["name"]);
+        return new SetMapState($"{_launchId}|{Id(song)}", name.Length > 0 ? name : "(unsaved set)", Number(song["tempo"]),
+            new TimeSignature((int)Number(song["signature_numerator"]), (int)Number(song["signature_denominator"])),
+            Optional(song["song_length"]) ?? 0,
+            [.. Items(head[1]).Select(c => new LocatorState(Id(c!), Text(c!["name"]), Number(c["time"])))], tracks);
+    }
+
+    /// <summary>Reads by Live object id, so the parameters always belong to the device that was mapped.</summary>
+    public async Task<IReadOnlyList<ParameterState>> ReadParametersAsync(DeviceLocation device, CancellationToken ct = default)
+    {
+        var read = await BatchAsync(false, ct, Get(["id", JsonNode.Parse(device.DeviceId), "parameters"],
+            ["name", "original_name", "value", "min", "max", "is_quantized", "is_enabled", "automation_state"]));
+        if (read[0]?["status"]?.ToString() != "success")
+            throw new TaktverkException(ErrorCodes.StaleReference, "The device is no longer in the set. Call map_set again.");
+        var items = Items(read[0]);
+        // Live formats the value the way the device shows it (for example "19.9 kHz").
+        var shown = items.Count == 0 ? [] : await BatchAsync(false, ct, [.. items.Take(MaxDisplayLookups).Select(p =>
+            Call(["id", JsonNode.Parse(Id(p!))], "str_for_value", JsonValue.Create(Optional(p!["value"]) ?? 0)))]);
+        return [.. items.Select((p, i) => new ParameterState(
+            Id(p!), Text(p!["name"]), Text(p["original_name"]), Optional(p["value"]) ?? 0, Optional(p["min"]) ?? 0, Optional(p["max"]) ?? 0,
+            IsTrue(p["is_quantized"]), IsTrue(p["is_enabled"]),
+            (int)(Optional(p["automation_state"]) ?? 0) switch { 1 => "active", 2 => "overridden", _ => "none" },
+            i < shown.Count && shown[i]?["status"]?.ToString() == "success" ? shown[i]!["result"]?["result"]?.ToString() : null))];
     }
 
     /// <summary>One batch, so it runs inside a single callback in Live with nothing able to interleave.
